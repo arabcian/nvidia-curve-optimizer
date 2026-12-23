@@ -1,4 +1,4 @@
-//! VRAM mode (docs/GPUSTRESS.md §4): fills the device-local memory with patterns whose value depends only
+//! VRAM mode: fills the device-local memory with patterns whose value depends only
 //! on (pattern, global word index, pass seed) and reads them back, counting every wrong word.
 use crate::ctx::{Buf, Ctx, Mem};
 use crate::device;

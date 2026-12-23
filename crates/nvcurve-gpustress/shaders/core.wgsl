@@ -1,4 +1,4 @@
-// Core test (docs/GPUSTRESS.md §5): long dependent f32 + integer arithmetic that keeps the shader cores
+// Core test: long dependent f32 + integer arithmetic that keeps the shader cores
 // at full clock. The result is not known in advance: a correct GPU gives the same bits every time for the
 // same pipeline and inputs, so cores.rs compares each run with a reference run of the same work.
 

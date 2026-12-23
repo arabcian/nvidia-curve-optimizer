@@ -7,7 +7,7 @@
 //!
 //! `vram` / `core` print one JSON object per line on stdout (`start`, `progress`, `error`, `end`);
 //! diagnostics go to stderr. Exit code: 0 pass, 1 errors found, 2 device lost, 3 init failure or bad
-//! arguments, 4 stopped. The full specification is docs/GPUSTRESS.md.
+//! arguments, 4 stopped.
 
 mod cores;
 mod ctx;

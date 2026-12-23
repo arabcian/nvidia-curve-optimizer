@@ -1,4 +1,4 @@
-//! Core mode (docs/GPUSTRESS.md §5): runs the dependent arithmetic of core.wgsl and compares each run,
+//! Core mode: runs the dependent arithmetic of core.wgsl and compares each run,
 //! word by word on the GPU, with a reference run of the same work. A correct GPU gives the same bits
 //! every time, so any difference is a fault; no result needs to be known in advance.
 use crate::ctx::{Buf, Ctx, Mem};

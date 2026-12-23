@@ -73,7 +73,7 @@ NvRegDialog::NvRegDialog(QWidget *parent) : QDialog(parent) {
     // No default button: Enter in a field (pressed to confirm a value) must not write the file,
     // reload the rows or close the dialog. The button box makes its first AcceptRole button the
     // default (hence ApplyRole), and the dialog the first autoDefault one.
-    apply_ = bb->addButton(QStringLiteral("Apply (next boot)"), QDialogButtonBox::ApplyRole);
+    apply_ = bb->addButton(tr("Apply (next boot)"), QDialogButtonBox::ApplyRole);
     apply_->setObjectName(QStringLiteral("btnAccent"));
     refresh_ = bb->addButton(tr("Refresh"), QDialogButtonBox::ActionRole);
     auto *close = bb->addButton(QDialogButtonBox::Close);
@@ -175,8 +175,8 @@ void NvRegDialog::build(const QJsonObject &d) {
     if (!writable) status_->setText(tr("Installed driver options could not be verified. Configured values are shown read-only."));
     else if (!canApply_) status_->setText(tr("Saved options are unavailable in the installed driver. Apply is disabled to avoid deleting them."));
     int r = 0;
-    const char *heads[] = {"Option", "Running", "Also set in", "nvcurve value"};
-    for (int c = 0; c < 4; ++c) grid_->addWidget(new QLabel(QStringLiteral("<b>%1</b>").arg(QString::fromLatin1(heads[c]))), r, c);
+    const char *heads[] = {QT_TR_NOOP("Option"), QT_TR_NOOP("Running"), QT_TR_NOOP("Also set in"), QT_TR_NOOP("nvcurve value")};
+    for (int c = 0; c < 4; ++c) grid_->addWidget(new QLabel(QStringLiteral("<b>%1</b>").arg(tr(heads[c]))), r, c);
     ++r;
     for (const QJsonValue &v : d.value(QStringLiteral("params")).toArray()) {
         const QJsonObject o = v.toObject();
@@ -224,8 +224,8 @@ void NvRegDialog::build(const QJsonObject &d) {
             row.combo = new QComboBox;
             row.combo->addItem(unset, QString());
             if (row.kind == QLatin1String("bool")) {
-                row.combo->addItem(QStringLiteral("0 (off)"), QStringLiteral("0"));
-                row.combo->addItem(QStringLiteral("1 (on)"), QStringLiteral("1"));
+                row.combo->addItem(tr("0 (off)"), QStringLiteral("0"));
+                row.combo->addItem(tr("1 (on)"), QStringLiteral("1"));
             } else {
                 for (const QJsonValue &c : o.value(QStringLiteral("options")).toArray()) {
                     const QJsonArray a = c.toArray();
@@ -300,17 +300,17 @@ void NvRegDialog::apply() {
         : tr("Write these changes for the next boot?");
     if (!confirm(tr("Only these options change in nvcurve’s file; every other option stays as it is:")
                  + QStringLiteral("\n\n") + lines.join(QLatin1Char('\n')) + QStringLiteral("\n\n") + question)
-        || (gspOff && !confirm(QStringLiteral("GSP firmware off has no effect on RTX 50 / the open kernel modules, and on other GPUs "
-                                              "changes how the whole driver runs. Write it anyway?")))) {
+        || (gspOff && !confirm(tr("GSP firmware off has no effect on RTX 50 / the open kernel modules, and on other GPUs "
+                                 "changes how the whole driver runs. Write it anyway?")))) {
         finishLoad();
         return;
     }
-    status_->setText(QStringLiteral("Writing…"));
+    status_->setText(tr("Writing…"));
     privileged::run(privileged::helperPath(QStringLiteral("nvcurve-root-helper")), QJsonObject{{QStringLiteral("op"), QStringLiteral("nvreg_set")}, {QStringLiteral("changes"), changes}},
                     this, [this](const privileged::Result &r) {
         finishLoad();
         if (!r.ok()) {
-            status_->setText(QStringLiteral("Not written: ") + r.message());
+            status_->setText(tr("Not written: %1").arg(r.message()));
             return;
         }
         const int n = r.json.value(QStringLiteral("written")).toInt();

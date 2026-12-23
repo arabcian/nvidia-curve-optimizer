@@ -2,7 +2,7 @@
 // GPU Test: the logic behind GpuStressBox, kept free of widgets so it can be
 // tested (tests/gpustress_test.cpp).
 //
-// `nvcurve-gpustress` (crates/nvcurve-gpustress, specification docs/GPUSTRESS.md) runs as the user:
+// `nvcurve-gpustress` (crates/nvcurve-gpustress) runs as the user:
 // `vram` fills a share of the VRAM with patterns and reads them back (use it after a memory clock offset
 // change), `core` runs dependent arithmetic and compares every run with a reference run of the same work
 // (use it after a core curve change). It prints one JSON object per line: start, progress, error, end.

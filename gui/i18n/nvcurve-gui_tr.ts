@@ -507,6 +507,46 @@
             <source>nvcurve’s file was removed. External settings and driver defaults apply on the next load.</source>
             <translation>nvcurve’nin dosyası kaldırıldı. Bir sonraki yüklemede harici ayarlar ve sürücü varsayılanları geçerli olur.</translation>
         </message>
+        <message>
+            <source>Apply (next boot)</source>
+            <translation>Uygula (sonraki açılışta)</translation>
+        </message>
+        <message>
+            <source>Option</source>
+            <translation>Seçenek</translation>
+        </message>
+        <message>
+            <source>Running</source>
+            <translation>Çalışan</translation>
+        </message>
+        <message>
+            <source>Also set in</source>
+            <translation>Ayrıca ayarlandığı yer</translation>
+        </message>
+        <message>
+            <source>nvcurve value</source>
+            <translation>nvcurve değeri</translation>
+        </message>
+        <message>
+            <source>0 (off)</source>
+            <translation>0 (kapalı)</translation>
+        </message>
+        <message>
+            <source>1 (on)</source>
+            <translation>1 (açık)</translation>
+        </message>
+        <message>
+            <source>GSP firmware off has no effect on RTX 50 / the open kernel modules, and on other GPUs changes how the whole driver runs. Write it anyway?</source>
+            <translation>GSP ürün yazılımını kapatmanın RTX 50 / açık çekirdek modüllerinde etkisi yoktur; diğer GPU'larda ise sürücünün bütün çalışma biçimini değiştirir. Yine de yazılsın mı?</translation>
+        </message>
+        <message>
+            <source>Writing…</source>
+            <translation>Yazılıyor…</translation>
+        </message>
+        <message>
+            <source>Not written: %1</source>
+            <translation>Yazılmadı: %1</translation>
+        </message>
     </context>
     <context>
         <name>NvidiaTab</name>
@@ -585,10 +625,6 @@ Undervolt sırasında: aynı saatlerde daha az güçle 'power' görmek UV'nin ç
         <message>
             <source>Apply Profile</source>
             <translation>Profili uygula</translation>
-        </message>
-        <message>
-            <source>Apply the selected saved profile to the GPU as-is</source>
-            <translation>Seçili kayıtlı profili GPU'ya olduğu gibi uygula</translation>
         </message>
         <message>
             <source>Apply the saved profile. Available while the GUI is locked.</source>
@@ -876,10 +912,10 @@ Adaptive — clocks drop as soon as load drops
 Prefer maximum performance — clocks stay up: no down-clock stutter, more idle power
 Prefer consistent performance — steady clocks for benchmarking
 Needs driver 580+. Not kept across reboots.</source>
-            <translation>Auto — sürücü karar verir (varsayılan)
-Adaptive — yük düşer düşmez saatler düşer
-Prefer maximum performance — saatler yüksek kalır: saat düşüşü takılması yok, boşta daha çok güç
-Prefer consistent performance — kıyaslama için sabit saatler
+            <translation>Otomatik — sürücü karar verir (varsayılan)
+Uyarlanabilir — yük düşer düşmez saatler düşer
+En yüksek performans — saatler yüksek kalır: saat düşüşü takılması yok, boşta daha çok güç
+Tutarlı performans — kıyaslama için sabit saatler
 Sürücü 580+ gerekir. Yeniden başlatmada korunmaz.</translation>
         </message>
         <message>
@@ -1034,7 +1070,7 @@ P2/P5'te bırakabilir), çekirdek ve VRAM saat kilitleri, güç sınırı, Power
         </message>
         <message>
             <source>A core clock cap of %1 MHz was set outside this tab and is now shown in the Core cap box. Press again to keep it, or set the box to off first to release it.</source>
-            <translation>Bu sekmenin dışında %1 MHz çekirdek saat sınırı ayarlanmış; şimdi Çekirdek sınırı kutusunda gösteriliyor. Korumak için yeniden basın, kaldırmak için önce kutuyu kapalı (off) yapın.</translation>
+            <translation>Bu sekmenin dışında %1 MHz çekirdek saat sınırı ayarlanmış; şimdi Çekirdek sınırı kutusunda gösteriliyor. Korumak için yeniden basın, kaldırmak için önce kutuyu kapalı yapın.</translation>
         </message>
         <message>
             <source>Live validation is disabled in fixture or training mode.</source>
@@ -1138,7 +1174,7 @@ P2/P5'te bırakabilir), çekirdek ve VRAM saat kilitleri, güç sınırı, Power
         </message>
         <message>
             <source>This profile has no VRAM lock. The one set earlier (%1 MHz) stays on the GPU until you press Unlock.</source>
-            <translation>Bu profilde VRAM kilidi yok. Daha önce ayarlanan kilit (%1 MHz), Unlock düğmesine basana kadar GPU'da kalır.</translation>
+            <translation>Bu profilde VRAM kilidi yok. Daha önce ayarlanan kilit (%1 MHz), Kilidi aç düğmesine basana kadar GPU'da kalır.</translation>
         </message>
         <message>
             <source>Read a valid curve before saving edits.</source>
@@ -1268,6 +1304,242 @@ P2/P5'te bırakabilir), çekirdek ve VRAM saat kilitleri, güç sınırı, Power
             <source>Plan copied to the draft: %1 MHz at %2 mV. Validate it, then apply.</source>
             <translation>Plan taslağa aktarıldı: %2 mV’ta %1 MHz. Önce doğrulayın, sonra uygulayın.</translation>
         </message>
+        <message>
+            <source>Flatten applied from index %1</source>
+            <translation>Düzleştirme %1. noktadan itibaren uygulandı</translation>
+        </message>
+        <message>
+            <source>Zoom</source>
+            <translation>Yakınlık</translation>
+        </message>
+        <message>
+            <source>⚠️ Enter a core clock cap in MHz first.</source>
+            <translation>⚠️ Önce MHz cinsinden bir çekirdek saat sınırı girin.</translation>
+        </message>
+        <message>
+            <source>Failed to cap the core clock</source>
+            <translation>Çekirdek saati sınırlanamadı</translation>
+        </message>
+        <message>
+            <source>Failed to uncap the core clock</source>
+            <translation>Çekirdek saat sınırı kaldırılamadı</translation>
+        </message>
+        <message>
+            <source>Could not set PowerMizer</source>
+            <translation>PowerMizer ayarlanamadı</translation>
+        </message>
+        <message>
+            <source>Put every NVIDIA setting back to stock?</source>
+            <translation>Bütün NVIDIA ayarları stok değerlerine döndürülsün mü?</translation>
+        </message>
+        <message>
+            <source>Everything is back to stock.</source>
+            <translation>Her şey stok değerlerine döndü.</translation>
+        </message>
+        <message>
+            <source>Reset All incomplete</source>
+            <translation>Tümünü sıfırlama tamamlanamadı</translation>
+        </message>
+        <message>
+            <source>❌ No GPU points found in vf_curve.</source>
+            <translation>❌ vf_curve içinde GPU noktası bulunamadı.</translation>
+        </message>
+        <message>
+            <source>Curve read failed</source>
+            <translation>Eğri okunamadı</translation>
+        </message>
+        <message>
+            <source>✅ V/F curve loaded (%1 GPU points, %2).</source>
+            <translation>✅ V/F eğrisi yüklendi (%1 GPU noktası, %2).</translation>
+        </message>
+        <message>
+            <source>per-point offsets</source>
+            <translation>nokta başına ofset</translation>
+        </message>
+        <message>
+            <source>core offset %1 MHz</source>
+            <translation>çekirdek ofseti %1 MHz</translation>
+        </message>
+        <message>
+            <source>❌ No curve loaded yet — read the current curve or load a profile first.</source>
+            <translation>❌ Henüz eğri yüklenmedi — önce geçerli eğriyi okuyun veya bir profil yükleyin.</translation>
+        </message>
+        <message>
+            <source>No offsets to apply.</source>
+            <translation>Uygulanacak ofset yok.</translation>
+        </message>
+        <message>
+            <source>Apply failed</source>
+            <translation>Uygulama başarısız</translation>
+        </message>
+        <message>
+            <source>✅ Curve re-read from the GPU after apply.</source>
+            <translation>✅ Uygulamadan sonra eğri GPU'dan yeniden okundu.</translation>
+        </message>
+        <message>
+            <source>Reset successful.</source>
+            <translation>Sıfırlama başarılı.</translation>
+        </message>
+        <message>
+            <source>Reset failed</source>
+            <translation>Sıfırlama başarısız</translation>
+        </message>
+        <message>
+            <source>⚠️ Enter a Max MHz value first (Min defaults to Max if left at 0).</source>
+            <translation>⚠️ Önce Maks için bir MHz değeri girin (Min 0 bırakılırsa Maks kullanılır).</translation>
+        </message>
+        <message>
+            <source>Failed to lock VRAM clock</source>
+            <translation>VRAM saati kilitlenemedi</translation>
+        </message>
+        <message>
+            <source>Failed to unlock VRAM clock</source>
+            <translation>VRAM saat kilidi kaldırılamadı</translation>
+        </message>
+        <message>
+            <source>⚠️ Read the curve first, then load a profile onto it.</source>
+            <translation>⚠️ Önce eğriyi okuyun, sonra üzerine profil yükleyin.</translation>
+        </message>
+        <message>
+            <source>❌ Profile flatten range has no matching active GPU points; not loaded.</source>
+            <translation>❌ Profilin düzleştirme aralığına uyan etkin GPU noktası yok; yüklenmedi.</translation>
+        </message>
+        <message>
+            <source>❌ Profile has an invalid offset at point %1; not loaded.</source>
+            <translation>❌ Profilde %1. noktanın ofseti geçersiz; yüklenmedi.</translation>
+        </message>
+        <message>
+            <source>✅ Profile loaded into the editor: %1 (core %2, mem %3). Press Apply Offsets to write it.</source>
+            <translation>✅ Profil düzenleyiciye yüklendi: %1 (çekirdek %2, bellek %3). Yazmak için Ofsetleri uygula düğmesine basın.</translation>
+        </message>
+        <message>
+            <source>per-point</source>
+            <translation>nokta başına</translation>
+        </message>
+        <message>
+            <source>Profile Name</source>
+            <translation>Profil adı</translation>
+        </message>
+        <message>
+            <source>Enter profile name:</source>
+            <translation>Profil adını girin:</translation>
+        </message>
+        <message>
+            <source>❌ No profile selected.</source>
+            <translation>❌ Profil seçilmedi.</translation>
+        </message>
+        <message>
+            <source>Could not change the default profile</source>
+            <translation>Varsayılan profil değiştirilemedi</translation>
+        </message>
+        <message>
+            <source>Delete Profile</source>
+            <translation>Profili sil</translation>
+        </message>
+        <message>
+            <source>point %1</source>
+            <translation>nokta %1</translation>
+        </message>
+        <message>
+            <source>points %1–%2</source>
+            <translation>noktalar %1–%2</translation>
+        </message>
+        <message>
+            <source>⚠️ %1: the driver stored a smaller offset than requested (asked %2 MHz, kept %3 MHz).</source>
+            <translation>⚠️ %1: sürücü istenenden küçük bir ofset sakladı (istenen %2 MHz, saklanan %3 MHz).</translation>
+        </message>
+        <message>
+            <source>⚠️ %1: offset stored, but the clock stayed above the request (asked %2 MHz, runs %3 MHz).</source>
+            <translation>⚠️ %1: ofset saklandı ama saat hızı istenenin üstünde kaldı (istenen %2 MHz, çalışan %3 MHz).</translation>
+        </message>
+        <message>
+            <source>Voltage: %1 mV</source>
+            <translation>Voltaj: %1 mV</translation>
+        </message>
+        <message>
+            <source>Freq: %1 MHz</source>
+            <translation>Frekans: %1 MHz</translation>
+        </message>
+        <message>
+            <source>Offset: %1 MHz</source>
+            <translation>Ofset: %1 MHz</translation>
+        </message>
+        <message>
+            <source>off</source>
+            <translation>kapalı</translation>
+        </message>
+        <message>
+            <source>⚠ curve</source>
+            <translation>⚠ eğri</translation>
+        </message>
+        <message>
+            <source>⏳ Another operation is still running — please wait.</source>
+            <translation>⏳ Başka bir işlem hâlâ sürüyor — lütfen bekleyin.</translation>
+        </message>
+        <message>
+            <source>⚠️ VRAM lock: Min cannot be greater than Max.</source>
+            <translation>⚠️ VRAM kilidi: Min, Maks'tan büyük olamaz.</translation>
+        </message>
+        <message>
+            <source>ℹ️ Points %1–%2 would need more than -1000 MHz; the driver will not take them that low, so the top may not stay flat there (a Core cap of %3 MHz would hold it).</source>
+            <translation>ℹ️ %1–%2 arası noktalar -1000 MHz'ten fazlasını gerektirir; sürücü bu kadar düşürmez, bu yüzden üst kısım orada düz kalmayabilir (%3 MHz çekirdek üst sınırı bunu sağlar).</translation>
+        </message>
+        <message>
+            <source>ℹ️ The driver stores offsets down to %1 MHz but never runs a point more than ~1000 MHz below its stock clock. Core cap holds the flat top instead (flatten fills it in; Apply Offsets and the profile include it).</source>
+            <translation>ℹ️ Sürücü %1 MHz'e kadar ofset saklar ama hiçbir noktayı stok saatinin ~1000 MHz'ten fazla altında çalıştırmaz. Düz üst kısmı bunun yerine çekirdek üst sınırı tutar (düzleştirme bunu doldurur; Ofsetleri uygula ve profil bunu içerir).</translation>
+        </message>
+        <message>
+            <source>Selected: %1 pt</source>
+            <translation>Seçili: %1 nokta</translation>
+        </message>
+        <message>
+            <source>Selected: %1 pts</source>
+            <translation>Seçili: %1 nokta</translation>
+        </message>
+        <message>
+            <source>❌ Cannot read profile: %1</source>
+            <translation>❌ Profil okunamıyor: %1</translation>
+        </message>
+        <message>
+            <source>❌ Profile is not valid JSON: %1</source>
+            <translation>❌ Profil geçerli JSON değil: %1</translation>
+        </message>
+        <message>
+            <source>Profile '%1' saved.</source>
+            <translation>'%1' profili kaydedildi.</translation>
+        </message>
+        <message>
+            <source>Profile '%1' could not be saved</source>
+            <translation>'%1' profili kaydedilemedi</translation>
+        </message>
+        <message>
+            <source>Delete profile '%1'? This cannot be undone.</source>
+            <translation>'%1' profili silinsin mi? Bu geri alınamaz.</translation>
+        </message>
+        <message>
+            <source>Could not delete '%1'</source>
+            <translation>'%1' silinemedi</translation>
+        </message>
+        <message>
+            <source>Could not apply '%1'</source>
+            <translation>'%1' uygulanamadı</translation>
+        </message>
+        <message>
+            <source>Adaptive</source>
+            <translation>Uyarlanabilir</translation>
+        </message>
+        <message>
+            <source>Prefer max performance</source>
+            <translation>En yüksek performans</translation>
+        </message>
+        <message>
+            <source>Auto</source>
+            <translation>Otomatik</translation>
+        </message>
+        <message>
+            <source>Prefer consistent</source>
+            <translation>Tutarlı performans</translation>
+        </message>
     </context>
     <context>
         <name>QObject</name>
@@ -1361,7 +1633,7 @@ Yeni bir eğriyi denerken ekran bozulursa veya oyun donarsa sürenin dolmasını
         </message>
         <message>
             <source>No curve loaded — press “Read Current Curve”.</source>
-            <translation>Eğri yüklenmedi — “Geçerli Eğriyi Oku”ya basın.</translation>
+            <translation>Eğri yüklenmedi — “Eğriyi oku” düğmesine basın.</translation>
         </message>
         <message>
             <source>Frequency reversal</source>
@@ -1801,6 +2073,41 @@ Set a 4-digit PIN now? The administrator password is asked once to store it.</so
         <message>
             <source>The two PINs differ.</source>
             <translation>İki PIN birbirinden farklı.</translation>
+        </message>
+    </context>
+    <context>
+        <name>userhelper</name>
+        <message>
+            <source>read-only helper is not installed</source>
+            <translation>salt okunur yardımcı kurulu değil</translation>
+        </message>
+        <message>
+            <source>invalid helper request</source>
+            <translation>yardımcı isteği geçersiz</translation>
+        </message>
+        <message>
+            <source>read-only helper exceeded the output limit</source>
+            <translation>salt okunur yardımcı çıktı sınırını aştı</translation>
+        </message>
+        <message>
+            <source>read-only helper timed out</source>
+            <translation>salt okunur yardımcı zaman aşımına uğradı</translation>
+        </message>
+        <message>
+            <source>read-only helper crashed</source>
+            <translation>salt okunur yardımcı çöktü</translation>
+        </message>
+        <message>
+            <source>invalid reply from read-only helper</source>
+            <translation>salt okunur yardımcının yanıtı geçersiz</translation>
+        </message>
+        <message>
+            <source>read-only helper reported success but exited unsuccessfully</source>
+            <translation>salt okunur yardımcı başarı bildirdi ama hatayla sonlandı</translation>
+        </message>
+        <message>
+            <source>the read-only helper could not be started</source>
+            <translation>salt okunur yardımcı başlatılamadı</translation>
         </message>
     </context>
 </TS>

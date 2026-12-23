@@ -1,4 +1,4 @@
-// VRAM test patterns (docs/GPUSTRESS.md §4). The expected value of a word depends only on
+// VRAM test patterns. The expected value of a word depends only on
 // (pattern, global word index, seed, phase), so `verify` needs no copy of the data.
 // vram.rs holds the same functions in Rust; its unit test compares the two by running this shader.
 

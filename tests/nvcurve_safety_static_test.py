@@ -196,6 +196,16 @@ class Invariants(unittest.TestCase):
         self.assertIn('ops::reset_trial_verified(gpu, read_trial_extras(gpu))',fn('op_reset_gpu_curve'))
         self.assertNotIn('load_profile',fn('op_reset_gpu_curve'))
 
+    def test_supported_pstates_size_is_in_bytes(self):
+        # NVML counts bytes here: an entry count of 16 fails on every GPU with more than 4 P-states.
+        n=src('crates/nvcurve/src/nvml.rs')
+        self.assertIn('f(h.0, buf.as_mut_ptr(), std::mem::size_of_val(&buf) as u32)',n)
+
+    def test_pin_failure_is_stored_before_the_pin_is_compared(self):
+        u=src('crates/nvcurve/src/unlock.rs')
+        fn=u[u.index('pub fn unlock('):u.index('pub fn lock(')]
+        self.assertLess(fn.index('if let Err(e) = n.save() { return'),fn.index('same(&digest('))
+
     def test_syntactic_braces(self):
         # Quote- and comment-aware nesting heuristic. Not a Rust parser.
         files=['crates/nvcurve/src/nvapi.rs','crates/nvcurve/src/hal/vfcurve.rs','crates/nvcurve/src/hal/flatten_guard.rs',

@@ -285,7 +285,8 @@ impl Nvml {
     pub fn supported_pstates(&self, h: Handle) -> Result<Vec<u32>, String> {
         let f: unsafe extern "C" fn(usize, *mut u32, u32) -> u32 = self.func("nvmlDeviceGetSupportedPerformanceStates")?;
         let mut buf = [PSTATE_UNKNOWN; MAX_PSTATES];
-        self.check(unsafe { f(h.0, buf.as_mut_ptr(), MAX_PSTATES as u32) })?;
+        // The size is in bytes, not entries.
+        self.check(unsafe { f(h.0, buf.as_mut_ptr(), std::mem::size_of_val(&buf) as u32) })?;
         Ok(buf.into_iter().filter(|&p| p < PSTATE_UNKNOWN).collect())
     }
 

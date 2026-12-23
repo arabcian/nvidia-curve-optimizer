@@ -182,8 +182,11 @@ fn trial_file(gpu: usize) -> PathBuf { Path::new(RESULT_DIR).join(format!("nvcur
 
 fn note_trial_extras(gpu: usize, profile: Option<&ProfileData>) {
     let (mem_lock, power) = ops::trial_extras(profile);
-    let _ = ensure_dir(Path::new(RESULT_DIR), 0o755)
-        .and_then(|()| write_json(&trial_file(gpu), &json!({"mem_lock": mem_lock, "power": power}), 0o644));
+    let file = trial_file(gpu);
+    let written = ensure_dir(Path::new(RESULT_DIR), 0o755)
+        .and_then(|()| write_json(&file, &json!({"mem_lock": mem_lock, "power": power}), 0o644));
+    // The note of an earlier apply must not stand in for this one.
+    if written.is_err() { let _ = std::fs::remove_file(&file); }
 }
 
 /// Missing or unreadable: (true, true), everything goes back (the revert must not fail on it).

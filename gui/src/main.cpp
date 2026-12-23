@@ -304,6 +304,10 @@ int main(int argc, char **argv) {
     // "Measure SM clock": this program again as a short-lived child (vfclockprobe.h).
     if (argc == 3 && !std::strcmp(argv[1], "--vf-clock-probe")) return vfprobe::run(argv[2]);
 
+    // Before QApplication: it needs a display.
+    for (int i = 1; i < argc; ++i)
+        if (!std::strcmp(argv[i], "--version") || !std::strcmp(argv[i], "-V")) { std::printf("nvcurve-gui %s\n", NVCURVE_VERSION); return 0; }
+
     QApplication app(argc, argv);
     app.setApplicationName("nvcurve-gui");
     app.setApplicationVersion(NVCURVE_VERSION);
@@ -314,9 +318,6 @@ int main(int argc, char **argv) {
     app.setWindowIcon(appIcon(128));
     app.installEventFilter(new NoComboWheel(&app));  // deliberate, see NoComboWheel — keep it
     app.installEventFilter(new SpinSelectAll(&app));
-
-    const QStringList args = app.arguments();
-    if (args.contains("--version") || args.contains("-V")) { std::printf("nvcurve-gui %s\n", NVCURVE_VERSION); return 0; }
 
     if (qEnvironmentVariableIsEmpty("NVCURVE_GUI_FAKE") && !NvidiaTab::present()) {
         std::fputs("nvcurve-gui: no NVIDIA GPU found.\n", stderr);

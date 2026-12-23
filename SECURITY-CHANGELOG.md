@@ -26,6 +26,19 @@ doğrulanmıştır.
 
 ---
 
+## 1.1.0 sonrası düzeltmeler
+
+- **CLI, tanımadığı seçeneği yok saymaz.** `nvcurve write … --dryrun` gibi bir yazım hatası gerçek yazma yapıyordu;
+  `memlock`, `powermizer set` ve `snapshot restore` ise `--dry-run` ile hem yazıyor hem GPU kilidini atlıyordu.
+  Artık bilinmeyen seçenek veya fazladan sözcük, GPU'ya dokunulmadan hata verir.
+- **PIN denemesi, karşılaştırmadan önce kaydedilir.** Sayaç dosyaya yazılamıyorsa (ör. dolu disk) PIN hiç
+  denetlenmez; önceden bu durumda sınırsız deneme yapılabiliyordu.
+- **`nvcurve profile save` / `profile default`** de GPU yazma kilidini alır; `profile default`, kayıtlı olmayan adı reddeder.
+- **`nvcurve-boot-guard reset`**, `arm` tarafından henüz değerlendirilmemiş çökmüş önyüklemeyi de temizler.
+- **Deneme (trial) notu yazılamazsa** eski not silinir; geri alma her şeyi sıfırlar.
+
+---
+
 ## 1.1.0 — Centurion'ın güncel seviyesine eşitleme
 
 - **Kilit PIN'i.** Yeni değer yazan işlemler, isteği gönderen pencere 4 haneli PIN ile açılmadıkça root helper

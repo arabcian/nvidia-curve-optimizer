@@ -217,14 +217,15 @@ pub fn unlock(pin: &str) -> Value {
     let salt = stored["salt"].as_str().map(unhex).unwrap_or_default();
     let want = stored["hash"].as_str().map(unhex).unwrap_or_default();
     let rounds = stored["rounds"].as_u64().unwrap_or(u64::from(ROUNDS)).clamp(1, 1_000_000) as u32;
+    // Counted before the PIN is compared: when the count cannot be stored, no guess is answered.
+    let n = f.failed(t);
+    if let Err(e) = n.save() { return json!({"ok": false, "error": format!("the PIN cannot be checked: {e}")}); }
     if !pin_ok(pin) || salt.is_empty() || !same(&digest(&salt, pin, rounds), &want) {
-        let n = f.failed(t);
-        let _ = n.save();
         let left = MAX_FAILURES.saturating_sub(n.count);
         return json!({"ok": false, "wrong_pin": true, "tries_left": left, "wait_seconds": n.until.saturating_sub(t),
                       "disabled": n.disabled(), "error": if n.disabled() { "wrong PIN: the PIN is now disabled".to_owned() } else { format!("wrong PIN ({left} tries left)") }});
     }
-    if f.count > 0 { let _ = Failures::default().save(); }
+    let _ = Failures::default().save();
     if let Err(e) = secure_dir(RUN_DIR).and_then(|_| write_private(UNLOCK_FILE, json!({"pid": ppid, "start": start, "uid": uid, "t": t}).to_string().as_bytes())) {
         return json!({"ok": false, "error": e});
     }

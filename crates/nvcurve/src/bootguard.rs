@@ -55,7 +55,7 @@ fn write(v: &Value) -> Result<(), String> {
 
 /// A previous boot left the guard armed (it never reached its stable window).
 fn previous_boot_died(v: &Value, current: &str) -> bool {
-    v["state"] == "armed" && v["boot_id"].as_str().map_or(false, |b| b != current)
+    v["state"] == "armed" && v["boot_id"].as_str().is_some_and(|b| b != current)
 }
 
 /// Presets must be skipped: already tripped, or the previous boot died armed
@@ -140,15 +140,21 @@ pub fn shutdown() -> Result<(), String> {
 /// They apply again from the next boot on (or right away via each tab).
 pub fn reset() -> Result<Value, String> {
     let mut v = read();
+    clear(&mut v, &boot_id());
+    write(&v)?;
+    Ok(v)
+}
+
+fn clear(v: &mut Value, current: &str) {
+    // A crashed boot not judged by `arm` yet would keep the presets paused.
+    let died = previous_boot_died(v, current);
     v["tripped"] = json!(false);
     v["reason"] = Value::Null;
     v["tripped_at"] = Value::Null;
     v["write_failed_boot"] = Value::Null;
     v["write_failed_reason"] = Value::Null;
-    if v["state"] == "paused" { v["state"] = json!("ok"); }
-    if v["boot_id"].is_null() { v["boot_id"] = json!(boot_id()); }
-    write(&v)?;
-    Ok(v)
+    if died || v["state"] == "paused" { v["state"] = json!("ok"); }
+    if died || v["boot_id"].is_null() { v["boot_id"] = json!(current); }
 }
 
 #[cfg(test)]
@@ -160,6 +166,16 @@ mod tests {
         assert!(!previous_boot_died(&json!({"state": "armed", "boot_id": "b"}), "b"));  // same boot, still in window
         assert!(!previous_boot_died(&json!({"state": "ok", "boot_id": "a"}), "b"));
         assert!(!previous_boot_died(&json!({}), "b"));
+    }
+    #[test]
+    fn reset_clears_a_crashed_boot_that_was_never_judged() {
+        let mut v = json!({"state": "armed", "boot_id": "a"});
+        clear(&mut v, "b");
+        assert!(!previous_boot_died(&v, "b"));
+        assert_eq!(v["state"], "ok");
+        let mut v = json!({"state": "armed", "boot_id": "b"});  // this boot, still in its window
+        clear(&mut v, "b");
+        assert_eq!(v["state"], "armed");
     }
     #[test]
     fn a_failed_write_quarantines_only_its_own_boot() {

@@ -165,7 +165,8 @@ top points cannot be pulled down far enough.
 
 `nvcurve` is the same core without the GUI (`nvcurve` alone prints the command list):
 `nvcurve read`, `nvcurve profile list`, `sudo nvcurve profile apply NAME`,
-`sudo nvcurve reset-all`, `nvcurve sensors`, …
+`sudo nvcurve reset-all`, `nvcurve sensors`, … An option or extra word a command does not know is an
+error, never ignored. `--dry-run` works with `write`, `profile apply` and `reset-all`.
 
 ## Troubleshooting
 

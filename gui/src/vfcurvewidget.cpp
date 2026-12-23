@@ -145,7 +145,7 @@ void VfCurveWidget::setPoints(const QVector<QPointF> &pts) {
     invalidPoints_.clear();
     if (reshaped) live_.clear();
     pts_ = pts;
-    if (reshaped) { sel_.clear(); cur_ = 0; anchor_ = 0; band_ = false; fitAxes(); }
+    if (reshaped) { sel_.clear(); cur_ = 0; anchor_ = 0; band_ = false; dragIndex_ = -1; groupDrag_ = false; fitAxes(); }
     else if (dragIndex_ < 0 && !groupDrag_) applyView();  // keep edited points in frame
     update();
     Q_EMIT selectionChanged();

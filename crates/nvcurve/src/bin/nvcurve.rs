@@ -11,7 +11,7 @@ use nvcurve::nvapi::*;
 use nvcurve::profiles::apply::run_autoload;
 use nvcurve::profiles::native::{list_profiles, load_profile, profile_path, save_profile, ProfileData};
 use nvcurve::safety::validate_write;
-use nvcurve::{logging, ops, CurveState, Domain, NvError};
+use nvcurve::{logging, ops, CurveState, Domain, NvError, VfPoint};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -49,8 +49,7 @@ fn die(code: i32, msg: impl AsRef<str>) -> ! {
     exit(code)
 }
 
-fn parse_args() -> Args {
-    let mut it = std::env::args().skip(1);
+fn parse_args(mut it: impl Iterator<Item = String>) -> Args {
     let mut a = Args { pos: vec![], opts: BTreeMap::new() };
     while let Some(s) = it.next() {
         if s == "-h" || s == "--help" { print!("{USAGE}"); exit(0); }
@@ -67,6 +66,38 @@ fn parse_args() -> Args {
         }
     }
     a
+}
+
+/// Refuses what the command would otherwise ignore: `write … --dryrun` must not become a real write.
+fn check_args(a: &Args) -> Result<(), String> {
+    let word = |i: usize| a.pos.get(i).map_or("", String::as_str);
+    // (positional words, options besides --gpu)
+    let (words, options): (usize, &[&str]) = match (word(0), word(1)) {
+        ("read", _) => (1, &["--full", "--json", "--raw"]),
+        ("inspect", _) => (1, &["--point", "--range"]),
+        ("write", _) => (1, &["--point", "--range", "--global", "--delta", "--dry-run", "--max-delta", "--reset", "--reset-all"]),
+        ("snapshot", "restore") => (2, &["--file"]),
+        ("gpus", _) => (1, &["--json"]),
+        ("profile", "apply") => (3, &["--dry-run"]),
+        ("profile", "default") => (3, &["--clear"]),
+        ("profile", "save") => (3, &[]),
+        ("memlock", "set") => (2, &["--max", "--to-max", "--min"]),
+        ("sensors", _) => (1, &["--json", "--raw"]),
+        ("powermizer", "set") => (3, &[]),
+        ("snapshot" | "profile" | "memlock" | "powermizer", _) => (2, &[]),
+        ("reset-all", _) => (1, &["--dry-run"]),
+        ("validate-draft" | "driver-options" | "autoload", _) => (1, &[]),
+        _ => return Ok(()), // no or an unknown command: main reports it
+    };
+    let command = a.pos[..a.pos.len().min(if words > 1 { 2 } else { 1 })].join(" ");
+    if let Some((k, v)) = a.opts.iter().find(|(k, _)| *k != "--gpu" && !options.contains(&k.as_str())) {
+        return Err(format!("nvcurve: '{command}' does not take {k}{}", v.as_ref().map_or(String::new(), |v| format!(" {v}"))));
+    }
+    if let Some((k, _)) = a.opts.iter().find(|(k, v)| v.is_some() && !VALUED.contains(&k.as_str())) {
+        return Err(format!("nvcurve: {k} takes no value"));
+    }
+    if let Some(extra) = a.pos.get(words) { return Err(format!("nvcurve: unexpected argument '{extra}' after '{command}'")); }
+    Ok(())
 }
 
 impl Args {
@@ -119,6 +150,14 @@ fn hexdump(d: &[u8], start: usize, len: usize) -> String {
     }).collect::<Vec<_>>().join("\n")
 }
 
+/// The GPU-core point nearest to `voltage`, at most 10 mV away.
+fn current_point(points: &[VfPoint], voltage: u32) -> Option<usize> {
+    let distance = |p: &VfPoint| (i64::from(p.volt_uv) - i64::from(voltage)).abs();
+    points.iter().enumerate()
+        .filter(|(_, p)| p.domain == Domain::Gpu && p.volt_uv > 0 && distance(p) < 10_000)
+        .min_by_key(|(_, p)| distance(p)).map(|(i, _)| i)
+}
+
 fn print_curve(s: &CurveState, voltage: Option<u32>, full: bool) {
     if let Some(v) = voltage { println!("Current voltage: {:.1} mV", v as f64 / 1000.0); }
     let gpu_n = s.points.iter().filter(|p| p.domain == Domain::Gpu).count();
@@ -129,10 +168,10 @@ fn print_curve(s: &CurveState, voltage: Option<u32>, full: bool) {
     println!("Curve: {}  (domains from {})", parts.join(", "), s.domain_source);
     println!("Base clocks: {}\n", s.base_note);
 
-    let current = voltage.and_then(|v| s.points.iter().position(|p| p.volt_uv > 0 && (p.volt_uv as i64 - v as i64).abs() < 10_000));
+    let current = voltage.and_then(|v| current_point(&s.points, v));
     let mut prev = None;
     let show: Vec<usize> = s.points.iter().enumerate().filter_map(|(i, p)| {
-        let keep = full || p.domain == Domain::Memory || prev != Some(p.freq_khz) || i + 1 == s.points.len();
+        let keep = full || p.domain == Domain::Memory || prev != Some(p.freq_khz) || i + 1 == s.points.len() || Some(i) == current;
         prev = Some(p.freq_khz);
         keep.then_some(i)
     }).collect();
@@ -214,7 +253,10 @@ fn cmd_inspect(a: &Args) {
          s.points.iter().filter(|p| p.domain == Domain::Memory).map(|p| p.index).collect())
     }).unwrap_or_default();
 
-    let indices: Vec<i64> = if let Some(p) = a.num::<i64>("--point") { vec![p] }
+    let indices: Vec<i64> = if let Some(p) = a.num::<i64>("--point") {
+            if !(0..CT_POINTS as i64).contains(&p) { die(2, format!("Point {p} outside 0–{}", CT_POINTS - 1)); }
+            vec![p]
+        }
         else if let Some((x, y)) = a.range() { (x..=y).collect() }
         else {
             let mut d = vec![0, 1, 50, 51, 80, 126];
@@ -270,8 +312,8 @@ fn cmd_write(a: &Args, cfg: &Config) {
         return;
     }
     let delta = delta.unwrap();
-    let dk = (delta * 1000.0) as i64;
-    let max_override = a.mhz("--max-delta").map(|m| (m * 1000.0) as i64);
+    let dk = (delta * 1000.0).round() as i64;
+    let max_override = a.mhz("--max-delta").map(|m| (m * 1000.0).round() as i64);
     let glob = a.flag("--global");
     let mut deltas = BTreeMap::new();
     let target = if let Some(p) = a.num::<i64>("--point") {
@@ -419,6 +461,10 @@ fn cmd_profile(a: &Args, cfg: &Config) {
             let clear = a.flag("--clear");
             if !clear && name.is_none() { die(2, "Error: profile name required (or use --clear)"); }
             require_root();
+            // A name without a profile would only fail at the next boot.
+            if let Some(n) = name.filter(|_| !clear) {
+                if !profile_path(&cfg.profile_dir, n).is_some_and(|p| p.is_file()) { die(1, format!("Error: no saved profile named '{n}'")); }
+            }
             if let Err(e) = ops::set_default_profile(a.gpu(), if clear { None } else { name }) {
                 die(1, format!("Error: {e}"));
             }
@@ -678,16 +724,16 @@ fn cmd_validate_draft(a: &Args, cfg: &Config) {
 }
 
 fn main() {
-    let a = parse_args();
+    let a = parse_args(std::env::args().skip(1));
+    if let Err(e) = check_args(&a) { die(2, e); }
     let default_level = if a.pos.first().map(String::as_str) == Some("autoload") { log::Level::Info } else { log::Level::Warn };
     logging::init(logging::level_from_env(default_level), false);
     let cfg = Config::load(Path::new(PERSISTENT_CONFIG_FILE));
     // GPU writes take the same lock as nvcurve-root-helper (non-root runs re-exec through sudo first).
     let (c0, c1) = (a.pos.first().map(String::as_str), a.pos.get(1).map(String::as_str));
     let writes = matches!((c0, c1), (Some("write" | "reset-all" | "autoload"), _)
-        | (Some("snapshot"), Some("restore")) | (Some("profile"), Some("apply"))
+        | (Some("snapshot"), Some("restore")) | (Some("profile"), Some("apply" | "save" | "default"))
         | (Some("memlock"), Some("set" | "reset")) | (Some("powermizer"), Some("set")));
-    if c0 == Some("autoload") && a.flag("--dry-run") { die(2, "autoload does not support --dry-run"); }
     let sensor_probe = c0 == Some("sensors");
     let as_root = unsafe { libc::geteuid() } == 0;
     let _lock = ((writes || sensor_probe) && !a.flag("--dry-run") && as_root)
@@ -710,6 +756,43 @@ fn main() {
             die(2, format!("nvcurve: '{c}' is not ported yet in the Rust build")),
         Some(c) => die(2, format!("nvcurve: unknown command '{c}'\n\n{USAGE}")),
         None => { print!("{USAGE}"); exit(2); }
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+    fn check(line: &str) -> Result<(), String> { check_args(&parse_args(line.split_whitespace().map(String::from))) }
+
+    #[test]
+    fn a_mistyped_option_or_extra_word_is_refused_not_ignored() {
+        for bad in ["write --point 3 --delta 50 --dryrun", "write --point 3 --delta 50 -dry-run", "reset-all --dryrun",
+            "memlock reset --dry-run", "memlock set --max 1000 --dry-run", "powermizer set max --dry-run",
+            "snapshot restore --dry-run", "snapshot restore old.json", "profile default x --dry-run", "autoload --dry-run",
+            "profile list extra", "reset-all --gpus 1", "write --reset --dry-run=no"] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn documented_commands_are_accepted() {
+        for good in ["", "read --full --json --raw", "inspect --point 3", "inspect --range 1-4", "--gpu 0 validate-draft",
+            "write --point 3 --delta -50 --dry-run --max-delta 100", "write --range 1-4 --delta 5", "write --global --delta 5",
+            "write --reset", "write --reset-all --dry-run", "snapshot save", "snapshot restore --file F", "snapshot list",
+            "gpus --json", "driver-options", "profile list", "profile save a", "profile apply a --dry-run", "profile default a",
+            "profile default --clear --gpu 1", "memlock status", "memlock set --to-max --min 5", "memlock set --max=9",
+            "memlock reset", "sensors --json --raw", "powermizer", "powermizer status", "powermizer set auto",
+            "reset-all --dry-run", "autoload"] {
+            assert_eq!(check(good), Ok(()), "{good}");
+        }
+    }
+
+    #[test]
+    fn the_current_point_is_the_nearest_gpu_point() {
+        let point = |index, volt_uv, domain| VfPoint { index, freq_khz: 1, base_khz: None, volt_uv, delta_khz: 0, domain };
+        let points = [point(0, 800_000, Domain::Gpu), point(1, 806_250, Domain::Gpu), point(2, 806_000, Domain::Memory)];
+        assert_eq!(current_point(&points, 806_000), Some(1));
+        assert_eq!(current_point(&points, 850_000), None);
     }
 }
 

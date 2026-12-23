@@ -172,6 +172,7 @@ struct VfCurveWidgetTestAccess {
         out += QRectF(pos.x() - 14, pos.y() - 14, 28, 28).toAlignedRect();
         return out & w.rect();
     }
+    bool dragging() { return w.dragIndex_ >= 0 || w.groupDrag_; }
     QPointF pixel(int i) { return w.toPixel(w.pts_[i], w.plotRect()); }
     void select(int from, int to) {
         w.sel_.clear();
@@ -861,6 +862,20 @@ static int widget() {
     key_(Qt::Key_Up, Qt::ControlModifier);
     CHECK((shifts == QList<int>{1, -1, 5, -5, 15, -15, 15, 5}));
     CHECK(curve.selection().size() == 21);
+
+    // A drag interrupted by a curve with fewer points ends: its index is gone.
+    const auto mouse = [&](QEvent::Type type, QPointF at) {
+        QMouseEvent e(type, at, curve.mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&curve, &e);
+    };
+    curve.fitAxes();
+    w.select(100, 100);
+    const QPointF grabbed = w.pixel(100);
+    mouse(QEvent::MouseButtonPress, grabbed);
+    CHECK(w.dragging());
+    curve.setPoints(base.mid(0, 20));
+    CHECK(!w.dragging());
+    mouse(QEvent::MouseMove, grabbed + QPointF(0, 40));
     return EXIT_SUCCESS;
 }
 

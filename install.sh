@@ -241,7 +241,7 @@ if [[ -z "$DESTDIR" ]]; then
     if (( LEGACY )); then
         n=$(compgen -G "$PROFILES_DIR/*.json" 2>/dev/null | wc -l)
         if (( n )); then
-            "$PREFIX/bin/nvcurve" profile list >/dev/null 2>&1 \
+            "$LIBEXEC/nvcurve" profile list >/dev/null 2>&1 \
                 && ok "Migrated: $n saved profile(s) kept in $PROFILES_DIR and readable by the new core" \
                 || warn "$n profile(s) kept in $PROFILES_DIR, but 'nvcurve profile list' failed — check them (backup: /etc/nvcurve.pre-migrate-*)"
         else

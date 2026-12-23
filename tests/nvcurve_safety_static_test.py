@@ -69,7 +69,7 @@ class Invariants(unittest.TestCase):
         self.assertIn('ops::apply_profile_verified(a.gpu(), n, cfg, 1)',cli)
         self.assertIn('let out = apply_profile(gpu_index, name, cfg)?;',ops)
         self.assertIn('match crate::ops::apply_profile_verified(gpu_index, name, cfg, 1)',app)
-        self.assertIn('ops::apply_profile_verified(gpu_param(p)?, name, &config(), 3)',root)
+        self.assertIn('ops::apply_profile_verified(gpu, name, &config(), 3)',root)
         self.assertNotIn('vfcurve::reset_all_offsets(g, false);\n    if rc != 0 { return Err(format!("Reset failed',ops)
         self.assertNotIn('std::thread::sleep(',app)
 
@@ -175,6 +175,16 @@ class Invariants(unittest.TestCase):
         self.assertIn('vfcurve::global_offset_deltas(&state, dk)',dry)
         self.assertNotIn('if !glob {',dry)
         self.assertIn('validate_write(&deltas',dry)
+
+    def test_trial_revert_uses_what_was_noted_at_apply(self):
+        root=src('crates/nvcurve/src/bin/nvcurve-root-helper.rs')
+        fn=lambda n: root[root.index(f'fn {n}('):root.index('\n}\n',root.index(f'fn {n}('))]
+        # Both GUI applies note the profile's extras when they apply it; the revert reads that note,
+        # never the profile file, which may have changed during the trial.
+        for op in ('op_apply_gpu_offsets','op_apply_named_profile'):
+            self.assertIn('note_trial_extras(gpu, name);',fn(op))
+        self.assertIn('ops::reset_trial_verified(gpu, read_trial_extras(gpu))',fn('op_reset_gpu_curve'))
+        self.assertNotIn('load_profile',fn('op_reset_gpu_curve'))
 
     def test_syntactic_braces(self):
         # Quote- and comment-aware nesting heuristic. Not a Rust parser.

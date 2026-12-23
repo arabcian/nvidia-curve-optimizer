@@ -176,6 +176,25 @@ fn check_expected_curve(p: &Obj, observed: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// What the last apply on each GPU set besides the curve (`ops::trial_extras`), noted when it was
+/// applied: a trial's revert undoes that, whatever the profile file says by then.
+fn trial_file(gpu: usize) -> PathBuf { Path::new(RESULT_DIR).join(format!("nvcurve_trial_extras_{gpu}.json")) }
+
+fn note_trial_extras(gpu: usize, name: &str) {
+    let prof = nvcurve::profiles::native::load_profile(&profile_file(name)).ok();
+    let (mem_lock, power) = ops::trial_extras(prof.as_ref());
+    let _ = ensure_dir(Path::new(RESULT_DIR), 0o755)
+        .and_then(|()| write_json(&trial_file(gpu), &json!({"mem_lock": mem_lock, "power": power}), 0o644));
+}
+
+/// Missing or unreadable: (true, true), everything goes back (the revert must not fail on it).
+fn read_trial_extras(gpu: usize) -> (bool, bool) {
+    nvcurve::atomicio::read_regular(&trial_file(gpu), 4096).ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| Some((v["mem_lock"].as_bool()?, v["power"].as_bool()?)))
+        .unwrap_or((true, true))
+}
+
 fn op_apply_gpu_offsets(p: &Obj) -> OpResult {
     let name = name_param(p, "profile_name")?;
     let data = p.get("profile_data").and_then(Value::as_object).ok_or("profile_data must be an object")?;
@@ -199,6 +218,7 @@ fn op_apply_gpu_offsets(p: &Obj) -> OpResult {
 
     let out = nvcurve::profiles::apply::apply_profile_checked(gpu,name,&config(),Some((expected_gpu,expected_points,expected_device)))?;
     if !out.errors.is_empty() { return Err(out.errors.join("; ")); }
+    note_trial_extras(gpu, name);
     let mut msg = format!("Profile '{name}' applied and verified.");
     for warning in out.warnings { msg.push('\n'); msg.push_str(&warning); }
     if let Ok(mut v) = ops::read_curve_retry(gpu, 2) {
@@ -214,20 +234,18 @@ fn op_apply_gpu_offsets(p: &Obj) -> OpResult {
 fn op_apply_named_profile(p: &Obj) -> OpResult {
     let name = name_param(p, "name")?;
     if !profile_file(name).is_file() { return Err(format!("Profile not found: {name}")); }
-    let msg = ops::apply_profile_verified(gpu_param(p)?, name, &config(), 3).map_err(|e| format!("Apply failed: {e}"))?;
+    let gpu = gpu_param(p)?;
+    let msg = ops::apply_profile_verified(gpu, name, &config(), 3).map_err(|e| format!("Apply failed: {e}"))?;
+    note_trial_extras(gpu, name);
     refresh_result(APPLY_RESULT, p);
     Ok(msg)
 }
 
 fn op_reset_gpu_curve(p: &Obj) -> OpResult {
     // The GUI's trial timer ends a trial with origin "trial": that one also undoes the VRAM offset,
-    // VRAM lock and power limit the trial's profile set, not only the curve and core cap. `profile`
-    // names it; missing or unreadable, everything goes back (the revert must not fail on it).
+    // VRAM lock and power limit the trial's profile set (noted at its apply), not only the curve and core cap.
     let gpu = gpu_param(p)?;
-    let msg = if p.get("origin").and_then(Value::as_str) == Some("trial") {
-        let prof = name_param(p, "profile").ok().and_then(|n| nvcurve::profiles::native::load_profile(&profile_file(n)).ok());
-        ops::reset_trial_verified(gpu, prof.as_ref())?
-    }
+    let msg = if p.get("origin").and_then(Value::as_str) == Some("trial") { ops::reset_trial_verified(gpu, read_trial_extras(gpu))? }
               else { ops::reset_gpu_curve_verified(gpu)? };
     refresh_result(RESET_RESULT, p);
     Ok(msg)

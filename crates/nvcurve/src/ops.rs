@@ -243,11 +243,10 @@ pub fn trial_extras(profile: Option<&ProfileData>) -> (bool, bool) {
 }
 
 /// End of a trial apply ("reverts to stock in N s"): the curve and core cap (`reset_gpu_curve_verified`)
-/// AND what the trial's `profile` set around them (see `trial_extras`). The extras are attempted even if
-/// the curve reset failed.
-pub fn reset_trial_verified(gpu_index: usize, profile: Option<&ProfileData>) -> Result<String, String> {
+/// AND what the trial's profile set around them, `(mem_lock, power)` from `trial_extras`. The extras are
+/// attempted even if the curve reset failed.
+pub fn reset_trial_verified(gpu_index: usize, (mem_lock, power): (bool, bool)) -> Result<String, String> {
     let curve = reset_gpu_curve_verified(gpu_index);
-    let (mem_lock, power) = trial_extras(profile);
     let (done, mut errs) = reset_profile_extras(gpu_index, mem_lock, power);
     let mut msg = match &curve { Ok(m) => m.clone(), Err(e) => { errs.insert(0, e.clone()); String::new() } };
     for d in done { msg.push_str("; "); msg.push_str(&d); }

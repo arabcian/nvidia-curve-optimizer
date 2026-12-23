@@ -166,7 +166,6 @@ private:
     void touchFlatten(int i) { if (flatFrom_ >= 0 && i >= flatFrom_) flatFrom_ = -1; }
     bool flattenPending() const { return flatFrom_ >= 0 && flatFrom_ < base_.size(); }
     TrialBar *trial_ = nullptr;  // "Trial apply": auto-revert unless kept
-    QString trialProfile_;       // profile the running trial applied: its revert undoes only what it set
     void revertTrial();
     void resetCurveImpl(bool fromTrial);
 };

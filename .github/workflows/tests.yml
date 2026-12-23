@@ -1,0 +1,52 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install lavapipe (a CPU Vulkan device)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Check that the GPU tests have a device (they skip without one)
+        run: |
+          cargo run --locked -p nvcurve-gpustress -- list | grep '"type":"cpu"'
+      - run: cargo test --locked --workspace
+      - run: cargo test --locked -p nvcurve-gpustress --features fault-inject
+
+  gui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Qt
+        run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          cmake g++ ninja-build qt6-base-dev qt6-svg-dev qt6-tools-dev qt6-l10n-tools libgl-dev fonts-dejavu-core
+      - run: cmake -S gui -B gui/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNVCURVE_BUILD_TESTS=ON
+      - run: cmake --build gui/build
+      - run: ctest --test-dir gui/build --output-on-failure --timeout 120
+        env:
+          QT_QPA_PLATFORM: offscreen
+
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 tests/nvcurve_safety_static_test.py
+      - run: shellcheck -S warning install.sh uninstall.sh

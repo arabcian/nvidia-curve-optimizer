@@ -8,12 +8,15 @@
 // one place, unlike the Python widget where arrow-key edits changed only
 // the plotted points and were lost on the next recompute.
 #include <QPointF>
+#include <QPixmap>
+#include <QFont>
 #include <QSet>
 #include <QVector>
 #include <QWidget>
 
 class VfCurveWidget : public QWidget {
     Q_OBJECT
+    friend struct VfCurveWidgetTestAccess;  // gui/tests/gpucurve_test.cpp
 public:
     explicit VfCurveWidget(QWidget *parent = nullptr);
 
@@ -24,8 +27,10 @@ public:
     int current() const { return cur_; }
     /// Read-only validator markers; independent of editor selection and undo.
     void setInvalidPoints(const QSet<int> &indices);
-    /// Samples per point from a recorded session (vfcoverage); empty or a size mismatch clears the overlay.
-    void setObservedCounts(const QVector<int> &counts);
+
+    void setAnalysis(bool enabled) { analysis_ = enabled; update(); }
+    /// Measured or inferred live points independent of draft edits and selection.
+    void setLivePoints(const QVector<QPointF> &points);
     /// Full view of the curve; also resets zoom and pan.
     void fitAxes();
     void setReferenceCurves(const QVector<QPointF> &base, const QVector<QPointF> &readback);
@@ -61,6 +66,8 @@ Q_SIGNALS:
     void selectionShifted(int deltaMhz);
 
 protected:
+    void hideEvent(QHideEvent *e) override { background_ = QPixmap(); QWidget::hideEvent(e); }
+    bool event(QEvent *) override;
     void paintEvent(QPaintEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
     void mouseMoveEvent(QMouseEvent *) override;
@@ -71,16 +78,22 @@ protected:
     void contextMenuEvent(QContextMenuEvent *) override;
 
 private:
+    QPixmap background_;
+    quint64 revision_ = 0;
+    QFont cachedFont_;
+    void paintBackground(QPainter &p);
+    QString anomaly(int i) const;
     QRectF plotRect() const;
-    QPointF toPixel(QPointF v) const;
+    QPointF toPixel(QPointF v, const QRectF &area) const;
     QPointF toValue(QPointF px) const;
     int hitTest(QPointF px) const;
     void applyView();
 
     QVector<QPointF> pts_, baseRef_, readRef_;
+    bool analysis_ = false;
     bool showBase_ = true, showRead_ = true;
     QSet<int> sel_, invalidPoints_;
-    QVector<int> observed_;
+    QVector<QPointF> live_;
     int cur_ = 0;
     double xMin_ = 600, xMax_ = 1200, yMin_ = 0, yMax_ = 3000;
     double fullX0_ = 600, fullX1_ = 1200, fullY1_ = 3000;
@@ -90,7 +103,7 @@ private:
     bool groupDrag_ = false;
     double groupStartY_ = 0;
     int groupApplied_ = 0;
-    double dragFreq_ = 0;
+    double dragFreq_ = 0, dragStart_ = 0;
     int anchor_ = 0;          // Shift+click range start (last plain / Ctrl click)
     bool band_ = false;       // Ctrl/Shift + drag on empty space: rubber-band selection
     QPointF bandStart_, bandEnd_;

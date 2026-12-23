@@ -19,9 +19,15 @@ void exportRows(QWidget *parent,const QString &header,const QList<QStringList> &
 /// labels are printed under the axis.
 class LineChart : public QWidget {
 public:
-    struct Point { double x; double y; QString label; bool breakBefore = false; };
+    struct Point { double x; double y; QString label; bool breakBefore = false; QString detail = {}; }; // detail: hover only
+    /// A value drawn as steps behind the samples, on the same axes: a limit beside what was measured.
+    struct Reference { QVector<Point> points; const char *color; Qt::PenStyle style = Qt::SolidLine; };
     explicit LineChart(QWidget *parent = nullptr);
-    void setPoints(const QVector<Point> &points, const QString &yUnit);
+    // Optional CSV column name identifies a chart-specific display unit (default schema unchanged).
+    void setPoints(const QVector<Point> &points, const QString &yUnit,
+                   const QString &csvYColumn = QStringLiteral("y"));
+    /// Call before setPoints(). Without samples nothing is drawn.
+    void setReferences(const QVector<Reference> &references) { references_ = references; }
     /// A view-only half-open sample range; invalid requests are clamped.
     void setViewRange(qsizetype begin, qsizetype end);
     QPair<qsizetype,qsizetype> viewRange() const { return {begin_,end_}; }
@@ -38,12 +44,14 @@ protected:
 
 private:
     QVector<Point> points_;
+    QVector<Reference> references_;
     QVector<QPointF> plotted_;
     QVector<qsizetype> plottedIndices_;
     qsizetype begin_ = 0, end_ = 0;
     int hover_ = -1;
     qsizetype keyboardSample_ = -1;
     QString unit_;
+    QString csvYColumn_ = QStringLiteral("y");
     void updateAccessibleDescription();
 };
 
@@ -97,8 +105,25 @@ protected:
 private:
     QRectF plotRect() const;
     int columnAt(const QPointF &p) const;
+    void updateAccessibleRange();
 
     QVector<Day> days_;
+    qint64 maxTotal_ = 1;
     qsizetype begin_=0,end_=0;
     QString selected_;
+};
+
+/// One posterior interval per value; a zero-centred axis gives a common scale.
+/// Callers paginate and supply only finite, ordered estimates.
+class ForestChart : public QWidget {
+public:
+    struct Estimate { QString label; double mean; double lo; double hi; };
+    explicit ForestChart(QWidget *parent = nullptr);
+    void setEstimates(const QVector<Estimate> &rows,double sharedScale=0.0);
+protected:
+    void paintEvent(QPaintEvent *) override;
+    QSize minimumSizeHint() const override;
+private:
+    QVector<Estimate> rows_;
+    double scale_=1.0;
 };

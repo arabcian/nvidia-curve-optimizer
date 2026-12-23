@@ -1,9 +1,13 @@
 #pragma once
-// Run a root helper through pkexec, asynchronously: the callback fires on the GUI thread
-// when the helper finishes (the window stays responsive while the polkit dialog is up).
+// Run a root helper through pkexec, asynchronously — port of privileged.py.
+//
+// Unlike the Python version (blocking subprocess.run on the GUI thread, which
+// froze the window while the polkit dialog was up), this is non-blocking:
+// the callback fires on the GUI thread when the helper finishes.
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <functional>
 
 namespace privileged {
@@ -12,6 +16,7 @@ inline constexpr const char *INSTALL_PREFIX = NVCURVE_HELPER_DIR;
 
 /// Installed helper path (the one the polkit actions pin).
 QString helperPath(const QString &relative);
+QString pkexecPath();
 
 struct Result {
     bool reached = false;   // false: pkexec/auth failure; `error` explains
@@ -21,7 +26,18 @@ struct Result {
     QString message() const;  // error text for either failure kind
 };
 
+// Real process lifetime; a timed-out root process may still be running.
+QStringList activeOperations();
+QStringList operationHistory();
+bool resourceActive(const QString &helperName);
+
 using Callback = std::function<void(const Result &)>;
+// Timeout is reported immediately via onTimeout, but the result callback is
+// deferred until the actual process exit. A timed-out reply is never success.
+void runUntilExit(const QString &helper, const QJsonObject &payload, QObject *context,
+                  Callback cb, int timeoutMs = 60000, std::function<void()> onTimeout = {});
+void runUntilExit(const QString &helper, const QByteArray &payload, QObject *context,
+                  Callback cb, int timeoutMs = 60000, std::function<void()> onTimeout = {});
 
 /// Starts `pkexec helper`, writes `payload` to stdin. `context` bounds the
 /// callback's lifetime (not invoked if context is destroyed first).

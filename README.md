@@ -54,9 +54,12 @@ proprietary driver.
 nvidia-curve-optimizer/
 ├── gui/                       # Qt6 GUI (C++20): curve tab, graph widget, trial bar, theme system
 │   ├── src/                   #   main.cpp  nvidiatab.*  vfcurvewidget.*  trialbar.*  nvregdialog.*  theme.*  privileged.*  icon.*
+│   ├── i18n/                  #   Turkish translation
+│   ├── tests/                 #   ctest suite (-DNVCURVE_BUILD_TESTS=ON)
 │   └── data/                  #   theme glyphs, app icon (SVG)
 ├── crates/nvcurve/            # Rust core: NvAPI/NVML (dlopen) HAL, safety limits, profiles, root helpers
-│   └── src/bin/               #   nvcurve (CLI)  nvcurve-root-helper  nvcurve-sensors  nvcurve-boot-guard
+│   └── src/bin/               #   nvcurve (CLI)  nvcurve-root-helper  nvcurve-pin-helper  nvcurve-sensors  nvcurve-boot-guard
+├── crates/nvcurve-gpustress/  # Vulkan core and VRAM test
 ├── packaging/                 # systemd units + OpenRC scripts (nvcurve-gui-autoload, nvcurve-gui-boot-guard)
 ├── com.nvcurve.gui.policy     # polkit actions (pinned to the helpers)
 ├── 49-nvcurve-gui.rules       # polkit rules: allowlist + security level 1/2
@@ -80,11 +83,17 @@ nvidia-curve-optimizer/
 - **Flatten guard** and **Xid 154 hardening**: see `docs/NVCURVE-FLATTEN-SAFETY.md` and
   `docs/NVCURVE-XID154-HARDENING.md`.
 - **Curve editor**: undo / redo, reference curves (base / read-back), invalid-point markers, a draft
-  validator and a transaction history of recent applies. *Record used region* samples the graphics clock and
-  marks the estimated points exercised against the last hardware read-back.
+  validator and a transaction history of recent applies. *Show live V/F* marks
+  the point the GPU runs at, from the driver's voltage reading when there is one. *Undervolt planner* lists the
+  lower voltages that could hold a clock, and *Measure SM clock* compares the reported with the effective clock.
 - **Driver options**: the NVIDIA tab's *Driver options…* dialog edits a validated set of `nvidia` /
-  `nvidia_drm` module options in `/etc/modprobe.d/zz-nvcurve-nvidia.conf` (applies at next boot).
+  `nvidia_drm` module options in `/etc/modprobe.d/zz-nvcurve-nvidia.conf` (applies at next boot). It sends only the
+  options you changed, and the helper refuses them if the file changed meanwhile. `nvcurve driver-options` prints the
+  same list as JSON.
+- **Unlock PIN**: the root helper refuses new values until the window was unlocked with your 4-digit PIN, which you
+  set once with the lock button. Reading, resets and applying a saved profile work without it.
 - **GPU Test**: run Vulkan core and VRAM checks, choose the NVIDIA GPU, and review saved results.
+  NVIDIA driver errors (Xid) of that GPU during the run count as a failure.
 - **Sensor safety**: Blackwell hotspot / VRAM register reads skip a sample while a GPU write holds
   the lock, and never re-probe absent memory partitions.
 
@@ -111,7 +120,8 @@ This app and [Centurion](https://github.com/arabcian/centurion) can be installed
   `apply_named_profile`, `reset_gpu_curve`, `reset_all`, `set_vram_memlock`,
   `reset_vram_memlock`, `set_gpu_clocklock`, `reset_gpu_clocklock`,
   `set_powermizer`, `read_sensors`, `write_nvcurve_profile`,
-  `delete_nvcurve_profile`, `set_default_gpu_profile`, `run_gpu_autoload`) is a
+  `delete_nvcurve_profile`, `set_default_gpu_profile`, `run_gpu_autoload`,
+  `nvreg_set` and the PIN operations) is a
   small JSON payload on stdin of `nvcurve-root-helper`, started through
   `pkexec`. The target GPU is `gpu_index` (the index `nvcurve gpus` prints;
   absent = GPU 0). The helper is a strict allowlist dispatcher: profile names, profile
@@ -128,7 +138,8 @@ This app and [Centurion](https://github.com/arabcian/centurion) can be installed
   `nvcurve-boot-guard reset`, so a too-aggressive curve cannot crash-loop the
   machine.
 - Colour themes: 21 palettes, chosen in the header; the choice is stored in
-  `~/.config/nvcurve-gui/gui.ini` and applied after a restart of the app.
+  `~/.config/nvcurve-gui/gui.ini` and applied at once.
+- English and Turkish: *Language* in the header, or `NVCURVE_LANG=tr`.
 
 ## Supported GPUs
 
@@ -149,9 +160,8 @@ ones used since Pascal, but the tool has not been run on that generation. Every 
 rolled back on a mismatch, so an incompatible driver fails the apply instead of writing a wrong curve.
 
 Limits:
-- **One NVIDIA GPU per machine for writes.** Hybrid laptops (Intel/AMD iGPU + NVIDIA dGPU) are fine;
-  systems with two or more NVIDIA GPUs can read but refuse curve/profile writes, because NvAPI and
-  NVML enumeration cannot yet be joined unambiguously.
+- **Several NVIDIA GPUs** are written only when each NvAPI GPU can be matched to its NVML device by PCI bus
+  (see above); otherwise writes are refused. Hybrid laptops (Intel/AMD iGPU + NVIDIA dGPU) are fine.
 - The GUI's simulation sandbox (seccomp) is x86-64 only.
 
 ## Requirements
@@ -159,7 +169,8 @@ Limits:
 - NVIDIA proprietary driver (NVML, `libnvidia-ml.so.1`; NvAPI, `libnvidia-api.so`)
 - polkit (`pkexec`)
 - NVIDIA Vulkan driver support for the optional GPU core and VRAM tests.
-- Build: Rust (cargo with edition 2024 support), CMake ≥ 3.19, a C++20 compiler, Qt6 ≥ 6.4 (Widgets, Svg)
+- Build: Rust (cargo with edition 2024 support), CMake ≥ 3.19, a C++20 compiler, Qt6 ≥ 6.4 (Widgets, Svg).
+  For the Turkish interface also Qt's linguist tools (Debian/Ubuntu: `qt6-tools-dev qt6-l10n-tools`)
 
 ```bash
 # Debian/Ubuntu
@@ -182,6 +193,13 @@ Security levels: **1** — a `wheel`/`sudo` member at the machine (local, active
 session) is not asked for a password; everyone else is. **2** — the helper
 always asks (polkit caches the password briefly); only the read-only sensors
 stay silent. Re-run `install.sh` to change it.
+
+The **unlock PIN** is set through a third action, `com.nvcurve.gui.set-pin`, pinned to `nvcurve-pin-helper`: the
+administrator password every time, at every level. The PIN protects against another program in your session writing
+values through a password-free helper (level 1), not against someone who has the administrator password. It is stored
+salted and hashed in `/etc/nvcurve/pin.json`. After five wrong PINs each further try has to wait, and after ten the PIN
+is disabled until a new one is set. The unlock lasts until the window closes, stays idle for 10 minutes, or you lock it. Commands run as root
+without `pkexec` (`sudo nvcurve …`, the boot service) are not affected.
 
 The installer builds as your user (via `SUDO_USER`) and installs as root under
 `/usr/local` (override with `PREFIX=`). If it finds the earlier Python version

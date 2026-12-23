@@ -15,7 +15,7 @@
  *   - It also covers the generic org.freedesktop.policykit.exec fallback pkexec uses when it cannot match
  *     a helper to a pinned action -- matched here only for the exact helper paths below.
  *
- * Scope: only the two fixed programs under @LIBEXEC@/, which install.sh creates root:root (0700 for
+ * Scope: only the fixed programs under @LIBEXEC@/, which install.sh creates root:root (0700 for
  * nvcurve-root-helper). A non-root user cannot add or alter a file there. The helper re-validates every
  * request itself (strict op allowlist, profile-name pattern, realpath containment, schema and range
  * checks, limits re-read live from the driver), so the prompt is not what keeps a bad value out.
@@ -28,6 +28,13 @@
  *   2  no silent grants: the same session gets auth_admin_keep (one password, then polkit's own cache
  *      window) for the curve helper. Only the read-only sensor stream stays silent.
  * Rerun install.sh to change it.
+ *
+ * Exception: nvcurve-pin-helper (com.nvcurve.gui.set-pin) sets the unlock PIN. It always gets AUTH_ADMIN:
+ * the password every time, at every level.
+ *
+ * Unlock PIN: the root helper itself refuses new values unless the window that runs it was unlocked with the
+ * user's PIN (crates/nvcurve/src/unlock.rs), whatever is decided here. Reads, resets and applying a saved
+ * profile are not affected.
  *
  * Action ids are matched against an explicit allowlist (ACTION_IDS), not by the com.nvcurve.gui. prefix;
  * unlisted ids in that namespace get AUTH_ADMIN. When adding an action to com.nvcurve.gui.policy, add its
@@ -43,6 +50,8 @@ function adminAtConsole(subject) {
 var HELPERS = ["nvcurve-root-helper", "nvcurve-sensors"].map(function (h) {
     return "@LIBEXEC@/" + h;
 });
+var PIN_ACTION = "com.nvcurve.gui.set-pin";
+var PIN_HELPER = "@LIBEXEC@/nvcurve-pin-helper";
 var SECURITY_LEVEL = @SECLEVEL@;
 var ACTION_IDS = ["com.nvcurve.gui.set-params", "com.nvcurve.gui.sensors"];
 // Read-only helper that stays silent at every level.
@@ -50,6 +59,11 @@ var SILENT_IDS = ["com.nvcurve.gui.sensors"];
 var SILENT_HELPERS = ["@LIBEXEC@/nvcurve-sensors"];
 
 polkit.addRule(function (action, subject) {
+    // The unlock PIN: always the password, never cached.
+    if (action.id === PIN_ACTION ||
+        (action.id === "org.freedesktop.policykit.exec" && action.lookup("program") === PIN_HELPER)) {
+        return polkit.Result.AUTH_ADMIN;
+    }
     // Any other com.nvcurve.gui.* id is unknown to this file: password, never cached, never silent.
     if (action.id.indexOf("com.nvcurve.gui.") === 0 && ACTION_IDS.indexOf(action.id) < 0) {
         return polkit.Result.AUTH_ADMIN;

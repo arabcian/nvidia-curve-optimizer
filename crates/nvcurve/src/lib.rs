@@ -14,11 +14,14 @@ pub mod ops;
 pub mod nvapi;
 pub mod nvml;
 pub mod nvreg;
+pub mod ocjournal;
 pub mod proc;
 pub mod profiles;
 pub mod safety;
+mod sha256;
 pub mod timefmt;
 pub mod types;
+pub mod unlock;
 
 pub use nvapi::{Gpu, NvError};
 pub use types::*;

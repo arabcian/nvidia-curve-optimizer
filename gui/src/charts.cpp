@@ -8,7 +8,6 @@
 #include <QProgressBar>
 #include <QTableView>
 #include <QTimer>
-#include <QStandardItemModel>
 #include <QHeaderView>
 #include <QVBoxLayout>
 #include "theme.h"
@@ -29,7 +28,9 @@
 #include <QStringList>
 #include <QToolTip>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <functional>
 #include <iterator>
 
 namespace {
@@ -38,16 +39,28 @@ int barRowHeight(const QFontMetrics &fm) { return std::max(20, fm.height() + 8);
 
 QColor colorFrom(const char *hex) { return QColor(hex); }
 
-// A snapshot model, not one QWidget/item per sample; opening a large table is bounded by the data copy.
+template<typename Items, typename Predicate>
+qsizetype uniqueIndex(const Items &items, Predicate matches) {
+    qsizetype found = -1;
+    for (qsizetype i = 0; i < items.size(); ++i) {
+        if (!matches(items.at(i))) continue;
+        if (found >= 0) return -1;
+        found = i;
+    }
+    return found;
+}
+
+// The model shares the frozen samples and exposes only the selected range.
 class SampleModel final : public QAbstractTableModel {
 public:
-    SampleModel(QVector<LineChart::Point> points, QString unit, QObject *parent)
-        : QAbstractTableModel(parent), points_(std::move(points)), unit_(std::move(unit)) {}
-    int rowCount(const QModelIndex &p = {}) const override { return p.isValid() ? 0 : int(points_.size()); }
+    SampleModel(const QVector<LineChart::Point> &points, qsizetype first, qsizetype last,
+                const QString &unit, QObject *parent)
+        : QAbstractTableModel(parent), points_(points), unit_(unit), first_(first), count_(last - first) {}
+    int rowCount(const QModelIndex &p = {}) const override { return p.isValid() ? 0 : int(count_); }
     int columnCount(const QModelIndex &p = {}) const override { return p.isValid() ? 0 : 4; }
     QVariant data(const QModelIndex &i, int role) const override {
-        if (!i.isValid() || i.row()<0 || i.row()>=points_.size() || role!=Qt::DisplayRole) return {};
-        const auto &p=points_.at(i.row());
+        if (!i.isValid() || i.row()<0 || i.row()>=count_ || role!=Qt::DisplayRole) return {};
+        const auto &p=points_.at(first_ + i.row());
         switch(i.column()) {
         case 0: return p.label;
         case 1: return QString::number(p.x,'g',17);
@@ -67,7 +80,33 @@ public:
         }
     }
 private:
-    QVector<LineChart::Point> points_; QString unit_;
+    QVector<LineChart::Point> points_;
+    QString unit_;
+    qsizetype first_;
+    qsizetype count_;
+};
+
+class ChartTableModel final : public QAbstractTableModel {
+public:
+    ChartTableModel(const QStringList &headers, const QList<QStringList> &rows, QObject *parent)
+        : QAbstractTableModel(parent), headers_(headers), rows_(rows), columns_(int(headers.size())) {
+        for (const auto &row : std::as_const(rows_)) columns_ = std::max(columns_, int(row.size()));
+    }
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(rows_.size()); }
+    int columnCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : columns_; }
+    QVariant data(const QModelIndex &index, int role) const override {
+        if (role != Qt::DisplayRole || !checkIndex(index, CheckIndexOption::IndexIsValid)) return {};
+        return rows_.at(index.row()).value(index.column());
+    }
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override {
+        if (orientation == Qt::Horizontal && role == Qt::DisplayRole && section >= 0 && section < headers_.size())
+            return headers_.at(section);
+        return QAbstractTableModel::headerData(section, orientation, role);
+    }
+private:
+    QStringList headers_;
+    QList<QStringList> rows_;
+    int columns_;
 };
 
 // Text fields from a log are never emitted as executable spreadsheet formulas.
@@ -76,22 +115,76 @@ QString csvText(QString value) {
     value.replace(QLatin1Char('"'),QStringLiteral("\"\""));
     return QLatin1Char('"')+value+QLatin1Char('"');
 }
+
+void writeCsv(QWidget *parent, const QString &title, const QString &header, qsizetype count,
+              const std::function<void(QTextStream &, qsizetype)> &writeRow) {
+    const QString path = QFileDialog::getSaveFileName(parent, title, {}, QCoreApplication::translate("ChartData", "CSV (*.csv)"));
+    if (path.isEmpty()) return;
+    QSaveFile file(path);
+    const auto reportError = [&] {
+        QMessageBox::warning(parent, QCoreApplication::translate("ChartData", "Export failed"), file.errorString());
+    };
+    if (!file.open(QIODevice::WriteOnly)) { reportError(); return; }
+    QTextStream out(&file);
+    out.setRealNumberPrecision(17);
+    out << header << '\n';
+    qsizetype index = 0;
+    constexpr qsizetype batchSize = 4096;
+    const auto writeBatch = [&] {
+        const auto stop = index + std::min(batchSize, count - index);
+        for (; index < stop && out.status() == QTextStream::Ok; ++index) writeRow(out, index);
+    };
+    if (count <= batchSize) {
+        writeBatch();
+    } else {
+        QDialog progress(parent);
+        progress.setObjectName(QStringLiteral("chartExportProgress"));
+        progress.setWindowTitle(title);
+        progress.setMinimumWidth(320);
+        auto *layout = new QVBoxLayout(&progress);
+        auto *bar = new QProgressBar;
+        bar->setRange(0, 1000);
+        bar->setValue(0);
+        layout->addWidget(bar);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+        layout->addWidget(buttons);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &progress, &QDialog::reject);
+        QTimer timer;
+        QObject::connect(&timer, &QTimer::timeout, &progress, [&] {
+            writeBatch();
+            bar->setValue(int(1000.0 * double(index) / double(count)));
+            if (index == count || out.status() != QTextStream::Ok) {
+                timer.stop();
+                progress.accept();
+            }
+        });
+        timer.start(0);
+        if (progress.exec() != QDialog::Accepted) return;
+    }
+    out.flush();
+    if (out.status() != QTextStream::Ok || !file.commit()) reportError();
+}
+
+void writeTextFields(QTextStream &out, const QStringList &row, int numericFrom) {
+    for (qsizetype i = 0; i < row.size(); ++i) {
+        if (i) out << ',';
+        out << (i < numericFrom ? csvText(row.at(i)) : row.at(i));
+    }
+    out << '\n';
+}
 } // namespace
 
 namespace chartdata {
 void table(QWidget *parent,const QStringList &headers,const QList<QStringList> &rows) {
-    QDialog d(parent);d.setWindowTitle(QCoreApplication::translate("ChartData","Chart data"));d.resize(720,480);
-    auto *layout=new QVBoxLayout(&d);auto *view=new QTableView;auto *model=new QStandardItemModel(view);
-    model->setHorizontalHeaderLabels(headers);
-    for(const auto &row:rows){QList<QStandardItem*> items;for(const auto &cell:row)items<<new QStandardItem(cell);model->appendRow(items);}
-    view->setModel(model);view->setEditTriggers(QAbstractItemView::NoEditTriggers);view->horizontalHeader()->setStretchLastSection(true);layout->addWidget(view);
+    QDialog d(parent); d.setObjectName(QStringLiteral("chartData"));d.setWindowTitle(QCoreApplication::translate("ChartData","Chart data"));d.resize(720,480);
+    auto *layout=new QVBoxLayout(&d);auto *view=new QTableView;
+    view->setModel(new ChartTableModel(headers, rows, view));
+    view->setEditTriggers(QAbstractItemView::NoEditTriggers);view->horizontalHeader()->setStretchLastSection(true);layout->addWidget(view);
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close);QObject::connect(buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);layout->addWidget(buttons);d.exec();
 }
 void exportRows(QWidget *parent,const QString &header,const QList<QStringList> &rows,int numericFrom) {
-    const auto path=QFileDialog::getSaveFileName(parent,QCoreApplication::translate("ChartData","Export chart data"),{},QStringLiteral("CSV (*.csv)"));if(path.isEmpty())return;
-    QSaveFile f(path);if(!f.open(QIODevice::WriteOnly)){QMessageBox::warning(parent,QCoreApplication::translate("ChartData","Export failed"),f.errorString());return;}
-    QTextStream out(&f);out<<header<<'\n';for(const auto &row:rows){for(int i=0;i<row.size();++i){if(i)out<<',';out<<(i<numericFrom?csvText(row[i]):row[i]);}out<<'\n';}out.flush();
-    if(out.status()!=QTextStream::Ok||!f.commit())QMessageBox::warning(parent,QCoreApplication::translate("ChartData","Export failed"),f.errorString());
+    writeCsv(parent, QCoreApplication::translate("ChartData", "Export chart data"), header, rows.size(),
+             [&](QTextStream &out, qsizetype i) { writeTextFields(out, rows.at(i), numericFrom); });
 }
 
 } // namespace chartdata
@@ -100,15 +193,49 @@ void exportRows(QWidget *parent,const QString &header,const QList<QStringList> &
 
 LineChart::LineChart(QWidget *parent) : QWidget(parent) { setAccessibleName(QCoreApplication::translate("LineChart", "Line chart")); setMouseTracking(true); setFocusPolicy(Qt::StrongFocus); }
 
-void LineChart::setPoints(const QVector<Point> &points, const QString &yUnit) {
-    points_.clear();
-    bool gap = false;
-    for (const auto &pt : points) {
-        if (!std::isfinite(pt.x) || !std::isfinite(pt.y)) { gap = true; continue; }
-        auto copy = pt; copy.breakBefore = copy.breakBefore || gap;
-        points_.append(copy); gap = false;
+void LineChart::setPoints(const QVector<Point> &points, const QString &yUnit, const QString &csvYColumn) {
+    csvYColumn_ = csvYColumn;
+    const auto matchingIndex = [](const QVector<Point> &samples, const Point &target) {
+        return uniqueIndex(samples, [&](const Point &p) { return p.x == target.x && p.label == target.label; });
+    };
+    const bool sameUnit = yUnit == unit_;
+    const bool narrowed = sameUnit && begin_ < end_ && (begin_ > 0 || end_ < points_.size());
+    const Point oldFirst = narrowed ? points_.at(begin_) : Point{};
+    const Point oldLast = narrowed ? points_.at(end_ - 1) : Point{};
+    const bool stableRange = narrowed && matchingIndex(points_, oldFirst) == begin_
+        && matchingIndex(points_, oldLast) == end_ - 1;
+    Point oldSelection{};
+    bool stableSelection = false;
+    if (keyboardSample_ >= 0) {
+        oldSelection = points_.at(keyboardSample_);
+        stableSelection = sameUnit && matchingIndex(points_, oldSelection) == keyboardSample_;
+        QToolTip::hideText();
+    }
+    const auto finite = [](const Point &p) { return std::isfinite(p.x) && std::isfinite(p.y); };
+    const auto invalid = std::find_if_not(points.cbegin(), points.cend(), finite);
+    if (invalid == points.cend()) {
+        points_ = points;
+    } else {
+        points_ = points.mid(0, invalid - points.cbegin());
+        bool gap = true;
+        for (auto it = invalid + 1; it != points.cend(); ++it) {
+            if (!finite(*it)) { gap = true; continue; }
+            auto copy = *it;
+            copy.breakBefore |= gap;
+            points_.append(std::move(copy));
+            gap = false;
+        }
     }
     unit_ = yUnit;
+    keyboardSample_ = stableSelection ? matchingIndex(points_, oldSelection) : -1;
+    if (stableRange) {
+        const auto first = matchingIndex(points_, oldFirst);
+        const auto last = matchingIndex(points_, oldLast);
+        if (first >= 0 && last >= first) {
+            setViewRange(first, last + 1);
+            return;
+        }
+    }
     resetView();
 }
 
@@ -118,9 +245,9 @@ void LineChart::updateAccessibleDescription() {
         return;
     }
     QString description = QCoreApplication::translate("LineChart", "%1 points, %2 to %3; last value %4 %5")
-        .arg(end_ - begin_).arg(points_[begin_].label, points_[end_ - 1].label).arg(points_[end_ - 1].y).arg(unit_);
+        .arg(end_ - begin_).arg(points_.at(begin_).label, points_.at(end_ - 1).label).arg(points_.at(end_ - 1).y).arg(unit_);
     if (keyboardSample_ >= begin_ && keyboardSample_ < end_) {
-        const auto &sample = points_[keyboardSample_];
+        const auto &sample = points_.at(keyboardSample_);
         description += QStringLiteral(" · ") + QCoreApplication::translate("LineChart", "Selected sample %1 of %2: %3, %4 %5")
             .arg(keyboardSample_ + 1).arg(points_.size()).arg(sample.label).arg(sample.y).arg(unit_);
     }
@@ -134,8 +261,10 @@ void LineChart::setViewRange(qsizetype begin, qsizetype end) {
     plotted_.clear();
     plottedIndices_.clear();
     hover_ = -1;
-    if (keyboardSample_ >= 0) QToolTip::hideText();
-    keyboardSample_ = -1;
+    if (keyboardSample_ >= 0 && (keyboardSample_ < begin_ || keyboardSample_ >= end_)) {
+        QToolTip::hideText();
+        keyboardSample_ = -1;
+    }
     updateAccessibleDescription();
     update();
 }
@@ -145,7 +274,16 @@ void LineChart::wheelEvent(QWheelEvent *e) {
     const qsizetype count=end_-begin_;
     const qsizetype target=e->angleDelta().y()>0 ? std::max(qsizetype(2),count*3/4) : std::min(points_.size(),count+std::max(qsizetype(1),count/3));
     const auto length=std::min(points_.size(),target);
-    const auto first=std::clamp(begin_+(count-length)/2,qsizetype(0),points_.size()-length);
+    if (length == count) { e->accept(); return; }
+    double fraction = 0.5;
+    if (count > 1 && !plotted_.isEmpty()) {
+        const auto nearest = std::min_element(plotted_.cbegin(), plotted_.cend(), [x = e->position().x()](const auto &a, const auto &b) {
+            return std::abs(a.x() - x) < std::abs(b.x() - x);
+        });
+        const auto sample = plottedIndices_.at(nearest - plotted_.cbegin());
+        fraction = double(sample - begin_) / double(count - 1);
+    }
+    const auto first=std::clamp(begin_+qsizetype(std::llround((count-length)*fraction)),qsizetype(0),points_.size()-length);
     setViewRange(first,first+length); e->accept();
 }
 void LineChart::keyPressEvent(QKeyEvent *e) {
@@ -166,7 +304,7 @@ void LineChart::keyPressEvent(QKeyEvent *e) {
             keyboardSample_ = std::clamp(keyboardSample_ + step, begin_, end_ - 1);
         }
         hover_ = -1;
-        const auto &sample = points_[keyboardSample_];
+        const auto &sample = points_.at(keyboardSample_);
         QToolTip::showText(mapToGlobal(QPoint(width() / 2, 0)),
                            QStringLiteral("%1: %2 %3").arg(sample.label.toHtmlEscaped()).arg(sample.y, 0, 'g', 10)
                                .arg(unit_.toHtmlEscaped()), this);
@@ -193,12 +331,15 @@ void LineChart::paintEvent(QPaintEvent *) {
         p.drawText(rect(), Qt::AlignCenter, QCoreApplication::translate("LineChart", "No recorded samples."));
         return;
     }
-    double x0 = points_[begin_].x, x1 = x0, y0 = points_[begin_].y, y1 = y0;
+    double x0 = points_.at(begin_).x, x1 = x0, y0 = points_.at(begin_).y, y1 = y0;
     for (qsizetype i=begin_; i<end_; ++i) {
-        const auto &pt=points_[i];
+        const auto &pt=points_.at(i);
         x0 = std::min(x0, pt.x); x1 = std::max(x1, pt.x);
         y0 = std::min(y0, pt.y); y1 = std::max(y1, pt.y);
     }
+    const auto shown = [&](const Point &pt) { return pt.x >= x0 && pt.x <= x1 && std::isfinite(pt.y); };
+    for (const auto &reference : std::as_const(references_))
+        for (const auto &pt : reference.points) if (shown(pt)) { y0 = std::min(y0, pt.y); y1 = std::max(y1, pt.y); }
     const auto xr = chartaxis::Range::make(x0,x1), yr = chartaxis::Range::make(y0,y1);
     if (!xr || !yr) return;
     const auto ticks = yr->ticks(unsigned(std::clamp(height() / 60, 1, 4)));
@@ -211,7 +352,9 @@ void LineChart::paintEvent(QPaintEvent *) {
         labels << label;
     }
     QStringList shortLabels;
-    for (const double tick : ticks) shortLabels << QString::number(tick, 'g', 6) + unit_;
+    // A wide axis reads in whole numbers: "74 MHz", not "74.3333 MHz".
+    const bool whole = y1 - y0 >= 10;
+    for (const double tick : ticks) shortLabels << (whole ? QString::number(tick, 'f', 0) : QString::number(tick, 'g', 6)) + unit_;
     auto uniqueLabels = shortLabels; uniqueLabels.removeDuplicates();
     if (uniqueLabels.size() == shortLabels.size()) labels = shortLabels;
     for (const auto &label : labels) axis = std::max(axis, fm.horizontalAdvance(label));
@@ -233,8 +376,21 @@ void LineChart::paintEvent(QPaintEvent *) {
                    fm.elidedText(labels.at(qsizetype(i)),Qt::ElideRight,axis-4));
     }
     const int half = int(r.width() / 2);
-    p.drawText(QRectF(r.left(), r.bottom() + 3, half, rowH), Qt::AlignLeft, fm.elidedText(points_[begin_].label, Qt::ElideRight, half));
-    p.drawText(QRectF(r.right() - half, r.bottom() + 3, half, rowH), Qt::AlignRight, fm.elidedText(points_[end_-1].label, Qt::ElideLeft, half));
+    p.drawText(QRectF(r.left(), r.bottom() + 3, half, rowH), Qt::AlignLeft, fm.elidedText(points_.at(begin_).label, Qt::ElideRight, half));
+    p.drawText(QRectF(r.right() - half, r.bottom() + 3, half, rowH), Qt::AlignRight, fm.elidedText(points_.at(end_-1).label, Qt::ElideLeft, half));
+
+    p.setBrush(Qt::NoBrush);
+    for (const auto &reference : std::as_const(references_)) {
+        QPainterPath steps;
+        for (const auto &pt : reference.points) {
+            if (!shown(pt)) continue;
+            const QPointF q(X(pt.x), Y(pt.y));
+            if (steps.elementCount() == 0 || pt.breakBefore) steps.moveTo(q);
+            else { steps.lineTo(q.x(), steps.currentPosition().y()); steps.lineTo(q); }
+        }
+        p.setPen(QPen(colorFrom(reference.color), 1.5, reference.style));
+        p.drawPath(steps);
+    }
 
     QPainterPath path;
     // Each bucket retains its first/last and extrema. If any gap occurs inside it,
@@ -244,14 +400,16 @@ void LineChart::paintEvent(QPaintEvent *) {
         const qsizetype last=std::min(end_,i+bucket)-1;
         qsizetype minAt=i,maxAt=i; bool gap=false;
         for(qsizetype j=i;j<=last;++j) {
-            if(points_[j].y<points_[minAt].y) minAt=j;
-            if(points_[j].y>points_[maxAt].y) maxAt=j;
-            gap|=points_[j].breakBefore;
+            if(points_.at(j).y<points_.at(minAt).y) minAt=j;
+            if(points_.at(j).y>points_.at(maxAt).y) maxAt=j;
+            gap|=points_.at(j).breakBefore;
         }
-        QList<qsizetype> indices{i,minAt,maxAt,last}; std::sort(indices.begin(),indices.end());
-        indices.erase(std::unique(indices.begin(),indices.end()),indices.end());
-        for(auto index:indices) {
-            const auto &pt=points_[index]; const QPointF q(X(pt.x),Y(pt.y));
+        std::array<qsizetype, 4> indices{i, minAt, maxAt, last};
+        std::sort(indices.begin(), indices.end());
+        const auto stop = std::unique(indices.begin(), indices.end());
+        for (auto it = indices.begin(); it != stop; ++it) {
+            const auto index = *it;
+            const auto &pt=points_.at(index); const QPointF q(X(pt.x),Y(pt.y));
             if(plotted_.isEmpty() || gap || pt.breakBefore) path.moveTo(q); else path.lineTo(q);
             plotted_.append(q); plottedIndices_.append(index);
         }
@@ -264,7 +422,7 @@ void LineChart::paintEvent(QPaintEvent *) {
     for (const QPointF &pt : plotted_) p.drawEllipse(pt, 2.5, 2.5);
     if ((keyboardSample_ >= begin_ && keyboardSample_ < end_) || (hover_ >= 0 && hover_ < plotted_.size())) {
         const auto pt = keyboardSample_ >= begin_ && keyboardSample_ < end_
-            ? QPointF(X(points_[keyboardSample_].x), Y(points_[keyboardSample_].y))
+            ? QPointF(X(points_.at(keyboardSample_).x), Y(points_.at(keyboardSample_).y))
             : plotted_.at(hover_);
         p.setPen(QPen(colorFrom(theme::FG_DIM), 1, Qt::DashLine));
         p.drawLine(QPointF(pt.x(), r.top()), QPointF(pt.x(), r.bottom()));
@@ -287,13 +445,20 @@ void LineChart::mouseMoveEvent(QMouseEvent *e) {
     if (best != hover_) { hover_=best; update(); }
     if (best >= 0) {
         const auto &pt=points_.at(plottedIndices_.at(best));
-        QToolTip::showText(e->globalPosition().toPoint(), QStringLiteral("%1\n%2%3").arg(pt.label.toHtmlEscaped()).arg(pt.y,0,'g',10).arg(unit_.toHtmlEscaped()), this);
+        QToolTip::showText(e->globalPosition().toPoint(), QStringLiteral("%1\n%2%3").arg(pt.label.toHtmlEscaped()).arg(pt.y,0,'g',10).arg(unit_.toHtmlEscaped())
+            + (pt.detail.isEmpty() ? QString() : QLatin1Char('\n') + pt.detail.toHtmlEscaped()), this);
     } else QToolTip::hideText();
 }
 void LineChart::leaveEvent(QEvent *e) {
     hover_=-1; QToolTip::hideText(); update(); QWidget::leaveEvent(e);
 }
 void LineChart::contextMenuEvent(QContextMenuEvent *e) {
+    // Live updates may replace the data and range while the menu is open.
+    const auto frozen = points_;
+    const auto firstVisible = begin_;
+    const auto lastVisible = end_;
+    const auto frozenUnit = unit_;
+    const auto frozenCsvYColumn = csvYColumn_;
     QMenu menu(this);
     auto *exportAction=menu.addAction(QCoreApplication::translate("LineChart", "Export plotted samples…"));
     auto *exportVisible=menu.addAction(QCoreApplication::translate("LineChart", "Export visible samples…"));
@@ -305,9 +470,9 @@ void LineChart::contextMenuEvent(QContextMenuEvent *e) {
     reset->setEnabled(begin_!=0 || end_!=points_.size()); zoom->setEnabled(end_-begin_>2);
     const auto action=menu.exec(e->globalPos());
     if (action==table) {
-        QDialog dialog(this); dialog.setWindowTitle(table->text()); dialog.resize(650,450);
+        QDialog dialog(this); dialog.setObjectName(QStringLiteral("chartTable")); dialog.setWindowTitle(table->text()); dialog.resize(650,450);
         auto *layout=new QVBoxLayout(&dialog); auto *view=new QTableView(&dialog);
-        view->setModel(new SampleModel(points_.mid(begin_,end_-begin_),unit_,view));
+        view->setModel(new SampleModel(frozen, firstVisible, lastVisible, frozenUnit, view));
         view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
         view->horizontalHeader()->setStretchLastSection(true); layout->addWidget(view);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);
@@ -317,53 +482,14 @@ void LineChart::contextMenuEvent(QContextMenuEvent *e) {
     if (action==reset) { resetView(); return; }
     if (action==zoom) { const auto trim=std::max(qsizetype(1),(end_-begin_)/4); if(end_-begin_<=2) return; setViewRange(begin_+trim,end_-trim); return; }
     if (action!=exportAction && action!=exportVisible) return;
-    const auto frozen = points_;
-    const qsizetype first = action == exportVisible ? begin_ : 0;
-    const qsizetype last = action == exportVisible ? end_ : frozen.size();
+    const qsizetype first = action == exportVisible ? firstVisible : 0;
+    const qsizetype last = action == exportVisible ? lastVisible : frozen.size();
     const QString title = QCoreApplication::translate("LineChart", "Export plotted samples");
-    const QString path=QFileDialog::getSaveFileName(this,title,{},QStringLiteral("CSV (*.csv)"));
-    if(path.isEmpty())return;
     // Export numeric samples only; labels can contain untrusted spreadsheet formula prefixes.
-    QSaveFile f(path);
-    if(!f.open(QIODevice::WriteOnly)) {QMessageBox::warning(this,QCoreApplication::translate("LineChart", "Export failed"),f.errorString());return;}
-    QTextStream out(&f); out.setRealNumberPrecision(17); out << "x,y,break_before\n";
-    qsizetype index = first;
-    constexpr qsizetype batchSize = 4096;
-    const auto writeBatch = [&] {
-        const auto stop = index + std::min(batchSize, last - index);
-        for (; index < stop && out.status() == QTextStream::Ok; ++index) {
-            const auto &pt = frozen.at(index);
-            out << pt.x << ',' << pt.y << ',' << (pt.breakBefore ? 1 : 0) << '\n';
-        }
-    };
-    if (last - first <= batchSize) {
-        writeBatch();
-    } else {
-        QDialog progress(this);
-        progress.setWindowTitle(title);
-        progress.setMinimumWidth(320);
-        auto *layout = new QVBoxLayout(&progress);
-        auto *progressBar = new QProgressBar;
-        progressBar->setRange(0, 1000);
-        progressBar->setValue(0);
-        layout->addWidget(progressBar);
-        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
-        layout->addWidget(buttons);
-        connect(buttons, &QDialogButtonBox::rejected, &progress, &QDialog::reject);
-        QTimer timer;
-        connect(&timer, &QTimer::timeout, &progress, [&] {
-            writeBatch();
-            progressBar->setValue(int(1000.0 * double(index - first) / double(last - first)));
-            if (index == last || out.status() != QTextStream::Ok) {
-                timer.stop();
-                progress.accept();
-            }
-        });
-        timer.start(0);
-        if (progress.exec() != QDialog::Accepted) return;
-    }
-    out.flush();
-    if(out.status()!=QTextStream::Ok||!f.commit())QMessageBox::warning(this,QCoreApplication::translate("LineChart", "Export failed"),f.errorString());
+    writeCsv(this, title, QStringLiteral("x,%1,break_before").arg(frozenCsvYColumn), last - first, [&](QTextStream &out, qsizetype i) {
+        const auto &pt = frozen.at(first + i);
+        out << pt.x << ',' << pt.y << ',' << (pt.breakBefore ? 1 : 0) << '\n';
+    });
 }
 
 // ── BarChart ─────────────────────────────────────────────────────────────────
@@ -374,9 +500,25 @@ BarChart::BarChart(QWidget *parent) : QWidget(parent) {
 }
 
 void BarChart::setBars(const QVector<Bar> &bars) {
+    const qsizetype count = end_ - begin_;
+    QString anchor;
+    if (count > 0 && (begin_ > 0 || count < std::min<qsizetype>(128, bars_.size()))) {
+        const QString candidate = bars_.at(begin_).label;
+        if (uniqueIndex(bars_, [&](const Bar &bar) { return bar.label == candidate; }) >= 0)
+            anchor = candidate;
+    }
     bars_ = bars;
     minV_ = maxV_ = 0;
-    for (const auto &b : bars_) if (std::isfinite(b.value)) { minV_ = std::min(minV_,b.value); maxV_ = std::max(maxV_,b.value); }
+    for (const auto &b : bars) if (std::isfinite(b.value)) { minV_ = std::min(minV_,b.value); maxV_ = std::max(maxV_,b.value); }
+    if (!anchor.isEmpty()) {
+        const auto index = uniqueIndex(bars_, [&](const Bar &bar) { return bar.label == anchor; });
+        if (index >= 0) {
+            const auto length = std::min(count, bars_.size());
+            const auto first = std::min(index, bars_.size() - length);
+            setViewRange(first, first + length);
+            return;
+        }
+    }
     setViewRange(0,bars_.size());
 }
 
@@ -430,7 +572,9 @@ void BarChart::wheelEvent(QWheelEvent *e) {
     if (!(e->modifiers() & Qt::ControlModifier) || !e->angleDelta().y() || bars_.isEmpty()) { QWidget::wheelEvent(e); return; }
     const auto count=end_-begin_;
     const auto wanted=e->angleDelta().y()>0?std::max<qsizetype>(1,count/2):std::min<qsizetype>(128,count*2);
-    setViewRange(begin_,begin_+std::min(wanted,bars_.size()-begin_));
+    const auto length = std::min(wanted, bars_.size());
+    const auto first = std::min(begin_, bars_.size() - length);
+    if (first != begin_ || length != count) setViewRange(first, first + length);
     e->accept();
 }
 
@@ -455,7 +599,7 @@ void BarChart::paintEvent(QPaintEvent *) {
     if (!range) return;
     const double zero = range->fraction(0);
     for (qsizetype i = begin_; i < end_; ++i) {
-        const Bar &b = bars_[i];
+        const Bar &b = bars_.at(i);
         const int y = int(i-begin_) * rowH;
         p.setPen(colorFrom(theme::FG_DIM));
         p.drawText(QRect(0, y, labelW - 6, rowH), Qt::AlignRight | Qt::AlignVCenter, fm.elidedText(b.label, Qt::ElideRight, labelW - 6));
@@ -480,7 +624,9 @@ void BarChart::paintEvent(QPaintEvent *) {
 
 void BarChart::contextMenuEvent(QContextMenuEvent *e) {
     if(bars_.isEmpty())return;
-    const auto frozen=bars_, visible=bars_.mid(begin_,end_-begin_);
+    const auto frozen = bars_;
+    const auto firstVisible = begin_;
+    const auto lastVisible = end_;
     QMenu m(this);
     auto *table=m.addAction(QCoreApplication::translate("ChartData","View visible data table"));
     auto *csv=m.addAction(QCoreApplication::translate("ChartData","Export all data"));
@@ -493,10 +639,26 @@ void BarChart::contextMenuEvent(QContextMenuEvent *e) {
     if(action==previous) { const auto b=std::max<qsizetype>(0,begin_-count); setViewRange(b,b+count); return; }
     if(action==next) { const auto b=std::min(begin_+count,bars_.size()-count); setViewRange(b,b+count); return; }
     if(action==reset) {setViewRange(0,bars_.size());return;}
-    QList<QStringList> rows;
-    for(const auto &b:(action==csv?frozen:visible))rows.append(QStringList{b.label,std::isfinite(b.value)?b.text:QCoreApplication::translate("BarChart","Unavailable"),std::isfinite(b.value)?QString::number(b.value,'g',17):QString()});
-    if(action==table)chartdata::table(this,{QCoreApplication::translate("ChartData","Label"),QCoreApplication::translate("ChartData","Display value"),QCoreApplication::translate("ChartData","Numeric value")},rows);
-    else if(action==csv||action==csvVisible)chartdata::exportRows(this,QStringLiteral("label,display_value,numeric_value"),rows,2);
+    const auto fields = [](const Bar &bar) {
+        if (!std::isfinite(bar.value))
+            return QStringList{bar.label, QCoreApplication::translate("BarChart", "Unavailable"), QString()};
+        return QStringList{bar.label, bar.text, QString::number(bar.value, 'g', 17)};
+    };
+    if (action == table) {
+        QList<QStringList> rows;
+        rows.reserve(lastVisible - firstVisible);
+        for (auto i = firstVisible; i < lastVisible; ++i) rows.append(fields(frozen.at(i)));
+        chartdata::table(this, {QCoreApplication::translate("ChartData", "Label"),
+            QCoreApplication::translate("ChartData", "Display value"),
+            QCoreApplication::translate("ChartData", "Numeric value")}, rows);
+    } else if (action == csv || action == csvVisible) {
+        const qsizetype first = action == csv ? 0 : firstVisible;
+        const qsizetype last = action == csv ? frozen.size() : lastVisible;
+        writeCsv(this, QCoreApplication::translate("ChartData", "Export chart data"),
+            QStringLiteral("label,display_value,numeric_value"), last - first, [&](QTextStream &out, qsizetype i) {
+                writeTextFields(out, fields(frozen.at(first + i)), 2);
+            });
+    }
 }
 
 // ── DayBars ──────────────────────────────────────────────────────────────────
@@ -509,19 +671,47 @@ DayBars::DayBars(QWidget *parent) : QWidget(parent) {
 }
 
 void DayBars::setDays(const QVector<Day> &days) {
-    days_ = days;begin_=0;end_=days_.size();
+    const bool narrowed = begin_ < end_ && (begin_ > 0 || end_ < days_.size());
+    const QString first = narrowed ? days_.at(begin_).date : QString();
+    const QString last = narrowed ? days_.at(end_ - 1).date : QString();
+    days_ = days;
+    maxTotal_ = 1;
+    for (const auto &day : days_) {
+        qint64 total = 0;
+        for (const int value : day.kinds) total += std::max(0, value);
+        maxTotal_ = std::max(maxTotal_, total);
+    }
+    if (narrowed) {
+        const auto begin = std::lower_bound(days_.cbegin(), days_.cend(), first,
+            [](const Day &day, const QString &date) { return day.date < date; });
+        const auto end = std::upper_bound(begin, days_.cend(), last,
+            [](const QString &date, const Day &day) { return date < day.date; });
+        if (begin != end) {
+            setViewRange(begin - days_.cbegin(), end - days_.cbegin());
+            return;
+        }
+    }
+    setViewRange(0, days_.size());
+}
+
+void DayBars::updateAccessibleRange() {
     QStringList rows;
-    for (const Day &d : days) {
+    for (qsizetype i = begin_; i < end_; ++i) {
+        const auto &d = days_.at(i);
         qint64 n = 0;
         for (int c : d.kinds) n += std::max(0,c);
-        if (n) rows << QStringLiteral("%1: %2").arg(d.date).arg(n);
+        rows << QStringLiteral("%1: %2").arg(d.date).arg(n);
     }
+    const auto selected = std::find_if(days_.cbegin() + begin_, days_.cbegin() + end_,
+        [this](const Day &day) { return day.date == selected_; });
+    if (selected != days_.cbegin() + end_) rows.prepend(tr("Selected day: %1").arg(selected->date));
     setAccessibleDescription(rows.join(QStringLiteral("; ")));
-    update();
 }
 
 void DayBars::setSelected(const QString &date) {
+    if (selected_ == date) return;
     selected_ = date;
+    updateAccessibleRange();
     update();
 }
 
@@ -548,13 +738,6 @@ void DayBars::paintEvent(QPaintEvent *) {
     p.setRenderHint(QPainter::Antialiasing);
     const QRectF r = plotRect();
     if (r.width()<=0 || r.height()<=0) return;
-    qint64 maxTotal = 1;
-    for(qsizetype i=begin_;i<end_;++i) {
-        const Day &d=days_.at(i);
-        qint64 total = 0;
-        for (int n : d.kinds) total += std::max(0,n);
-        maxTotal = std::max(maxTotal, total);
-    }
     if(end_<=begin_)return;
     const double colW = r.width() / (end_-begin_);
     const double barW = std::max(0.0, colW * 0.7);
@@ -564,7 +747,7 @@ void DayBars::paintEvent(QPaintEvent *) {
         double yBottom = r.bottom();
         for (auto it = d.kinds.cbegin(); it != d.kinds.cend(); ++it) {
             if (it.value() <= 0) continue;
-            const double h = r.height() * it.value() / maxTotal;
+            const double h = r.height() * it.value() / maxTotal_;
             p.setPen(Qt::NoPen);
             p.setBrush(colorOf(it.key()));
             p.drawRect(QRectF(x, yBottom - h, barW, h));
@@ -587,7 +770,14 @@ void DayBars::paintEvent(QPaintEvent *) {
 
 void DayBars::mousePressEvent(QMouseEvent *e) {
     const int i = columnAt(e->position());
-    if (e->button()==Qt::LeftButton && i >= 0) Q_EMIT dayClicked(days_[i].date);
+    if (e->button() == Qt::LeftButton && i >= 0) {
+        const auto date = days_.at(i).date;
+        setSelected(date);
+        Q_EMIT dayClicked(date);
+        e->accept();
+        return;
+    }
+    QWidget::mousePressEvent(e);
 }
 
 void DayBars::mouseMoveEvent(QMouseEvent *e) {
@@ -599,35 +789,148 @@ void DayBars::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void DayBars::keyPressEvent(QKeyEvent *e) {
-    if (days_.isEmpty() || (e->key()!=Qt::Key_Left && e->key()!=Qt::Key_Right && e->key()!=Qt::Key_Home && e->key()!=Qt::Key_End)) {
+    const int key = e->key();
+    if (begin_ < end_ && (key == Qt::Key_PageUp || key == Qt::Key_PageDown)) {
+        const auto count = end_ - begin_;
+        const auto first = std::clamp(begin_ + (key == Qt::Key_PageUp ? -count : count),
+            qsizetype(0), days_.size() - count);
+        setViewRange(first, first + count);
+        e->accept();
+        return;
+    }
+    const bool activate = key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space;
+    if (begin_ >= end_ || (!activate && key != Qt::Key_Left && key != Qt::Key_Right && key != Qt::Key_Home && key != Qt::Key_End)) {
         QWidget::keyPressEvent(e); return;
     }
-    if(end_<=begin_)return;
-    qsizetype i=begin_;
-    while (i<end_ && days_[i].date!=selected_) ++i;
-    if (e->key()==Qt::Key_Home) i=begin_;
-    else if (e->key()==Qt::Key_End) i=end_-1;
-    else if (i==end_) i=begin_;
-    else i=std::clamp(i+(e->key()==Qt::Key_Left?-1:1),begin_,end_-1);
-    setSelected(days_[i].date); Q_EMIT dayClicked(selected_); e->accept();
+    if (activate && e->isAutoRepeat()) { e->accept(); return; }
+    qsizetype i = begin_;
+    while (i < end_ && days_[i].date != selected_) ++i;
+    if (key == Qt::Key_End) i = end_ - 1;
+    else if (key == Qt::Key_Home || i == end_) i = begin_;
+    else if (!activate) i = std::clamp(i + (key == Qt::Key_Left ? -1 : 1), begin_, end_ - 1);
+    const QString date = days_.at(i).date;
+    if (date != selected_ || activate) {
+        setSelected(date);
+        Q_EMIT dayClicked(date);
+    }
+    e->accept();
 }
 
 void DayBars::setViewRange(qsizetype begin,qsizetype end) {
     begin_=std::clamp(begin,qsizetype(0),days_.size());end_=std::clamp(end,begin_,days_.size());
-    if(begin_==end_&&!days_.isEmpty()){begin_=std::min(begin_,days_.size()-1);end_=begin_+1;}update();
+    if(begin_==end_&&!days_.isEmpty()){begin_=std::min(begin_,days_.size()-1);end_=begin_+1;}
+    updateAccessibleRange();
+    update();
 }
 void DayBars::wheelEvent(QWheelEvent *e) {
-    if(!(e->modifiers()&Qt::ControlModifier)||days_.isEmpty()||!e->angleDelta().y()){e->ignore();return;}
-    const auto count=end_-begin_;const auto length=std::clamp(e->angleDelta().y()>0?count*3/4:count+std::max(qsizetype(1),count/3),qsizetype(1),days_.size());
-    const auto first=std::clamp(begin_+(count-length)/2,qsizetype(0),days_.size()-length);setViewRange(first,first+length);e->accept();
+    if (!(e->modifiers() & Qt::ControlModifier) || begin_ >= end_ || !e->angleDelta().y()) { e->ignore(); return; }
+    const auto count = end_ - begin_;
+    const auto length = std::clamp(e->angleDelta().y() > 0 ? count * 3 / 4 : count + std::max(qsizetype(1), count / 3),
+                                   qsizetype(1), days_.size());
+    if (length != count) {
+        const auto anchor = columnAt(e->position());
+        const double fraction = anchor >= 0 && count > 1 ? double(anchor - begin_) / double(count - 1) : 0.5;
+        const auto first = std::clamp(begin_ + qsizetype(std::llround((count - length) * fraction)),
+                                      qsizetype(0), days_.size() - length);
+        setToolTip(QString());
+        setViewRange(first, first + length);
+    }
+    e->accept();
 }
 void DayBars::contextMenuEvent(QContextMenuEvent *e) {
     if(days_.isEmpty())return;
-    const auto all=days_,visible=days_.mid(begin_,end_-begin_);
+    const auto snapshot = days_;
+    const auto firstVisible = begin_;
+    const auto lastVisible = end_;
     QMenu m(this);auto *reset=m.addAction(tr("Show all days"));auto *left=m.addAction(tr("Earlier days"));auto *right=m.addAction(tr("Later days"));m.addSeparator();auto *table=m.addAction(QCoreApplication::translate("ChartData","View data table"));auto *csv=m.addAction(QCoreApplication::translate("ChartData","Export all data"));auto *current=m.addAction(QCoreApplication::translate("ChartData","Export visible data"));
     const auto action=m.exec(e->globalPos());if(!action)return;
     if(action==reset){setViewRange(0,days_.size());return;}
     if(action==left||action==right){const auto count=end_-begin_;const auto start=std::clamp(begin_+(action==left?-1:1)*std::max(qsizetype(1),count/2),qsizetype(0),days_.size()-count);setViewRange(start,start+count);return;}
-    QList<QStringList> rows;for(const auto &d:(action==csv?all:visible)){if(d.kinds.isEmpty())rows.append(QStringList{d.date,QString(),QString()});else for(auto i=d.kinds.cbegin();i!=d.kinds.cend();++i)rows.append(QStringList{d.date,i.key(),QString::number(i.value())});}
-    if(action==table)chartdata::table(this,{tr("Date"),tr("Event kind"),tr("Count")},rows);else if(action==csv||action==current)chartdata::exportRows(this,QStringLiteral("date,event_kind,count"),rows,2);
+    const qsizetype first = action == csv ? 0 : firstVisible;
+    const qsizetype last = action == csv ? snapshot.size() : lastVisible;
+    if (action == table) {
+        QList<QStringList> rows;
+        for (auto i = first; i < last; ++i) {
+            const auto &day = snapshot.at(i);
+            if (day.kinds.isEmpty()) rows.append(QStringList{day.date, QString(), QString()});
+            else for (auto kind = day.kinds.cbegin(); kind != day.kinds.cend(); ++kind)
+                rows.append(QStringList{day.date, kind.key(), QString::number(kind.value())});
+        }
+        chartdata::table(this, {tr("Date"), tr("Event kind"), tr("Count")}, rows);
+        return;
+    }
+    if (action != csv && action != current) return;
+
+    qsizetype count = 0;
+    for (auto i = first; i < last; ++i)
+        count += std::max(qsizetype(1), snapshot.at(i).kinds.size());
+    if (count == 0) return;
+
+    // The CSV writer calls rows in order, including across progress batches.
+    auto dayIndex = first;
+    auto kind = snapshot.at(dayIndex).kinds.cbegin();
+    writeCsv(this, QCoreApplication::translate("ChartData", "Export chart data"),
+        QStringLiteral("date,event_kind,count"), count, [&](QTextStream &out, qsizetype) {
+            const auto &day = snapshot.at(dayIndex);
+            if (kind == day.kinds.cend()) {
+                writeTextFields(out, {day.date, QString(), QString()}, 2);
+            } else {
+                writeTextFields(out, {day.date, kind.key(), QString::number(kind.value())}, 2);
+                ++kind;
+            }
+            if (kind == day.kinds.cend() && ++dayIndex < last)
+                kind = snapshot.at(dayIndex).kinds.cbegin();
+        });
+}
+
+ForestChart::ForestChart(QWidget *parent) : QWidget(parent) {
+    setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Minimum);
+}
+void ForestChart::setEstimates(const QVector<Estimate> &rows,double sharedScale) {
+    rows_.clear();
+    for(const auto &r:rows) {
+        if(std::isfinite(r.mean) && std::isfinite(r.lo) && std::isfinite(r.hi) && r.lo<=r.mean && r.mean<=r.hi)
+            rows_.push_back(r);
+        if(rows_.size()>=20) break; // bounded painting, page navigation is outside the widget
+    }
+    scale_=std::isfinite(sharedScale)&&sharedScale>0.0?sharedScale:0.0;
+    QStringList description;
+    for(const auto &r:rows_){
+        scale_=std::max({scale_,std::abs(r.lo),std::abs(r.hi)});
+        description<<QStringLiteral("%1: %2 [%3, %4]").arg(r.label,QString::number(r.mean,'g',5),QString::number(r.lo,'g',5),QString::number(r.hi,'g',5));
+    }
+    if(scale_==0.0)scale_=1.0;
+    setAccessibleDescription(description.join(QStringLiteral("; ")));
+    setMinimumHeight(minimumSizeHint().height());
+    updateGeometry(); update();
+}
+QSize ForestChart::minimumSizeHint() const {
+    return {280, std::max(72,int(rows_.size())*barRowHeight(fontMetrics())+30)};
+}
+void ForestChart::paintEvent(QPaintEvent *) {
+    QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
+    const auto fm=fontMetrics();
+    const int rowH=barRowHeight(fm), textW=std::max(80,width()/2-16);
+    const double left=textW+12,right=width()-12,center=(left+right)/2;
+    if(rows_.isEmpty() || right<=left) return;
+    const double scale=scale_;
+    const auto x=[&](double v){return center+(v/scale)*(right-left)/2.0;};
+    p.setPen(QPen(palette().color(QPalette::Mid),1,Qt::DashLine));
+    p.drawLine(QPointF(center,2),QPointF(center,rows_.size()*rowH));
+    int i=0;
+    for(const auto &r:rows_) {
+        const double y=i*rowH+rowH/2.0;
+        p.setPen(palette().color(QPalette::Text));
+        p.drawText(QRectF(4,i*rowH,textW-4,rowH),Qt::AlignVCenter,fm.elidedText(r.label,Qt::ElideRight,textW-4));
+        p.setPen(QPen(palette().color(QPalette::Text),1.5));
+        p.drawLine(QPointF(x(r.lo),y),QPointF(x(r.hi),y));
+        for(double v:{r.lo,r.hi})p.drawLine(QPointF(x(v),y-3),QPointF(x(v),y+3));
+        p.setBrush(palette().color(QPalette::Highlight)); p.setPen(Qt::NoPen);
+        p.drawEllipse(QPointF(x(r.mean),y),3.5,3.5); ++i;
+    }
+    p.setPen(palette().color(QPalette::Text));
+    const int top=rows_.size()*rowH+2;
+    p.drawText(QRectF(left,top,(right-left)/2,24),Qt::AlignLeft|Qt::AlignVCenter,QString::number(-scale,'g',3));
+    p.drawText(QRectF(center-20,top,40,24),Qt::AlignCenter,QStringLiteral("0"));
+    p.drawText(QRectF(center,top,(right-left)/2,24),Qt::AlignRight|Qt::AlignVCenter,QString::number(scale,'g',3));
 }

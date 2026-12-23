@@ -1,0 +1,958 @@
+// GPU Curve on the real NvidiaTab and VfCurveWidget, without hardware:
+//  - NVML is tests/fake_nvml.cpp (LD_LIBRARY_PATH), CUDA is tests/fake_cuda.cpp;
+//  - nvidia-smi is a script in a temporary directory;
+//  - the SM probe child is this binary (applicationFilePath() --vf-clock-probe);
+//  - root helpers are the privileged:: stand-ins below: nothing is written anywhere.
+// Arguments: none (full run), "--minimal" (NVML without utilisation/P-state symbols).
+#include "../src/nvidiatab.h"
+#include "../src/theme.h"
+#include "../src/trialbar.h"
+#include "../src/privileged.h"
+#include "../src/unlock.h"
+#include "../src/vfclockprobe.h"
+#include "../src/vfcurvewidget.h"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QHelpEvent>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QMouseEvent>
+#include <QPaintEvent>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QTableWidget>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QMessageBox>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QToolTip>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <signal.h>
+#include <utility>
+
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAILED %s line %d\n", #x, __LINE__); return EXIT_FAILURE; } } while (0)
+
+// ── privileged stand-ins: replies are queued, nothing runs as root ─────────
+namespace {
+QList<QJsonObject> helperCalls;
+QString pendingOp;
+privileged::Callback pendingReply;
+std::function<void()> pendingTimeout;
+void reply(QJsonObject json) { std::exchange(pendingReply, {})({true, std::move(json), {}}); }
+}
+namespace privileged {
+QString helperPath(const QString &) { return QStringLiteral("/nonexistent-nvcurve-gui-test/helper"); }
+QString pkexecPath() { return QStringLiteral("/nonexistent-nvcurve-gui-test/pkexec"); }
+QString Result::message() const { return error; }
+QStringList activeOperations() { return {}; }
+QStringList operationHistory() { return {}; }
+bool resourceActive(const QString &) { return false; }
+void run(const QString &, const QJsonObject &payload, QObject *, Callback cb, int) {
+    helperCalls.append(payload);
+    pendingOp = payload.value(QStringLiteral("op")).toString();
+    pendingReply = std::move(cb);
+}
+void run(const QString &, const QByteArray &payload, QObject *context, Callback cb, int timeout) {
+    run(QString(), QJsonDocument::fromJson(payload).object(), context, std::move(cb), timeout);
+}
+void runUntilExit(const QString &h, const QJsonObject &payload, QObject *ctx, Callback cb, int timeout,
+                  std::function<void()> onTimeout) {
+    pendingTimeout = std::move(onTimeout);
+    run(h, payload, ctx, std::move(cb), timeout);
+}
+}  // namespace privileged
+
+struct NvidiaTabTestAccess {
+    NvidiaTab &t;
+    void skipFirstRead() { t.firstShow_ = false; }
+    void pciDevices(const QString &path) { t.pciDevicesDir_ = path; }
+    void load(const QJsonArray &points, const QString &uuid) {
+        t.takeGpuPoints(points, true);
+        t.readGpuDevice_ = QJsonObject{{QStringLiteral("uuid"), uuid}};
+    }
+    QPushButton *live() { return t.liveButton_; }
+    QString liveText() { return t.liveLabel_->text(); }
+    QProcess *voltageJob() { return t.voltageJob_; }
+    QProcess *clockJob() { return t.clockJob_; }
+    void tools(const QStringList &paths) { t.voltageTools_ = paths; }
+    QStringList tools() { return t.voltageTools_; }
+    bool poll() {
+        t.pollStats();
+        QElapsedTimer deadline; deadline.start();
+        while (t.statsPending_) {
+            if (deadline.elapsed() > 4000) return false;
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(5);
+        }
+        return true;
+    }
+    bool pendingStats() const { return t.statsPending_; }
+    // Each reading stands in a tile whose caption names it; the figures share one colour.
+    QSet<QString> metricCaptions() const {
+        QSet<QString> captions;
+        for (auto *label : {t.temp_, t.hotspot_, t.vram_, t.power_, t.clock_, t.memClock_, t.usage_, t.throttle_}) {
+            const auto texts = label->parentWidget()->findChildren<QLabel *>();
+            if (std::any_of(texts.cbegin(), texts.cend(), [label](const QLabel *l) { return l != label && l->text() == label->accessibleDescription(); }))
+                captions.insert(label->accessibleDescription());
+        }
+        return captions;
+    }
+    void stopTimer() { t.statsTimer_->stop(); }
+    QString usage() { return t.usage_->text(); }
+    QString usageTip() { return t.usage_->toolTip(); }
+    QString state() { return t.state_->text(); }
+    QString clock() { return t.clock_->text(); }
+    void probe() { t.probeClock(); }
+    QString probeText() { return t.probeResult_->text(); }
+    bool probeEnabled() { return t.probeBtn_->isEnabled(); }
+    QString log() { return t.log_->toPlainText(); }
+    void plan() { t.planUndervolt(); }
+    VfCurveWidget *curve() { return t.vf_; }
+    QSpinBox *cap() { return t.coreCapSpin_; }
+    QSpinBox *comp() { return t.capCompSpin_; }
+    int flatFrom() { return t.flatFrom_; }
+    int flatMhz() { return t.flatMhz_; }
+    QJsonObject draft() { return t.draftProfileData(); }
+    QVector<QPointF> base() { return t.base_; }
+    QVector<int> ids() { return t.pointIds_; }
+    void undo() { t.restoreCurveDraft(false); }
+    void redo() { t.restoreCurveDraft(true); }
+    void setBusy(bool busy) { t.busy_ = busy; }
+    void capFile(const QString &path) { t.coreCapFile_ = path; }
+    void files(const QString &base) { t.configFile_ = base + "/config.json"; t.profilesDir_ = base; t.memLockFile_ = base + "/mem-lock"; }
+    void refresh() { t.refreshProfiles(); }
+    void gpuName(const QString &name) { t.readGpuName_ = name; }
+    void uuid(const QString &uuid) { t.readGpuDevice_["uuid"] = uuid; }
+    void setOffset(int i, int mhz) { t.setOffsetClamped(i, mhz); t.curveModified_ = true; t.recompute(); }
+    int offset(int i) { return t.offsetOf(i); }
+    void saveAs() { t.saveProfileAs(); }
+    void syncCap() { t.syncCoreCap(); }
+    void apply() { t.applyOffsets(); }
+    void loadProfile(const QJsonObject &data) { t.applyProfileToUi(data, QStringLiteral("test")); }
+    void gpus(const QJsonArray &list) { t.takeGpus(list); }
+    QComboBox *gpuBox() { return t.gpuSelect_; }
+    void pick(int row) { t.gpuSelect_->setCurrentIndex(row); t.selectGpu(row); }
+    QString capFile() { return t.coreCapFile_; }
+    TrialBar *trial() { return t.trial_; }
+    void startTrial() { t.startTrial(); }
+};
+
+struct VfCurveWidgetTestAccess {
+    VfCurveWidget &w;
+    const QVector<QPointF> &live() { return w.live_; }
+    qint64 background() { return w.background_.isNull() ? 0 : w.background_.cacheKey(); }
+    QString anomaly(int i) { return w.anomaly(i); }
+    // Everything paintEvent draws for one live point: guides, tags and ring.
+    QRegion marker(QPointF v) {
+        const QRectF r = w.plotRect();
+        const QPointF pos = w.toPixel(v, r);
+        QRegion out;
+        out += QRectF(r.left() - 2, pos.y() - 3, pos.x() - r.left() + 4, 6).toAlignedRect();
+        out += QRectF(pos.x() - 3, pos.y() - 2, 6, r.bottom() - pos.y() + 4).toAlignedRect();
+        out += QRectF(0, pos.y() - 9, r.left(), 18).toAlignedRect();
+        out += QRectF(std::clamp(pos.x() - 38, 0., std::max(0., w.width() - 76.)), r.bottom() + 1, 76, 18).toAlignedRect();
+        out += QRectF(pos.x() - 14, pos.y() - 14, 28, 28).toAlignedRect();
+        return out & w.rect();
+    }
+    QPointF pixel(int i) { return w.toPixel(w.pts_[i], w.plotRect()); }
+    void select(int from, int to) {
+        w.sel_.clear();
+        for (int i = from; i <= to; ++i) w.sel_.insert(i);
+        w.cur_ = to;
+        Q_EMIT w.selectionChanged();
+    }
+};
+
+namespace {
+struct PaintRegions : QObject {
+    QRegion seen;
+    bool eventFilter(QObject *, QEvent *e) override {
+        if (e->type() == QEvent::Paint) seen += static_cast<QPaintEvent *>(e)->region();
+        return false;
+    }
+};
+QString dir;  // temporary directory: fake nvidia-smi, its mode and call log
+
+template<class F> bool waitFor(F done, int ms) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!done()) {
+        if (timer.elapsed() > ms) return false;
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    return true;
+}
+void settle(int ms) { waitFor([] { return false; }, ms); }
+void write(const QString &name, const QByteArray &data) {
+    QFile f(dir + '/' + name);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write(data);
+}
+QByteArray read(const QString &name) {
+    QFile f(dir + '/' + name);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+int calls(const QString &name) { return int(read(name).count('\n')); }
+
+constexpr auto UUID = "GPU-11111111-2222-3333-4444-555555555555";
+int baseMhz(int i) { return i ? std::min(2790, 915 + 15 * i) : 210; }
+QJsonArray readback(int shift = 0) {  // shift: the base moving with temperature
+    QJsonArray points;
+    for (int i = 0; i < 127; ++i)
+        points.append(QJsonObject{{"domain", "gpu"}, {"index", i}, {"volt_uV", 450000 + 5000 * i},
+                                  {"freq_kHz", (baseMhz(i) + shift) * 1000}, {"freq_offset_kHz", 0},
+                                  {"base_kHz", (baseMhz(i) + shift) * 1000}});
+    return points;
+}
+
+// Accept the next modal dialog after adjusting it.
+void onDialog(std::function<void(QDialog *)> edit) {
+    QTimer::singleShot(0, [edit] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) { QTimer::singleShot(10, [edit] { onDialog(edit); }); return; }
+        edit(dialog);
+    });
+}
+void unlockUi(QWidget *window) {
+    auto &manager = unlock::Manager::instance();
+    manager.requestUnlock(window);
+    if (pendingOp != QStringLiteral("pin_status")) return;
+    QTimer::singleShot(0, window, [] {
+        if (auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+            dialog->setTextValue(QStringLiteral("1234"));
+            dialog->accept();
+        }
+    });
+    reply({{"ok", true}, {"pin_set", true}, {"unlocked", true}});
+    if (pendingOp == QStringLiteral("unlock")) reply({{"ok", true}, {"unlocked", true}});
+}
+bool alive(qint64 pid) {
+    QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
+    if (!stat.open(QIODevice::ReadOnly)) return false;
+    const auto fields = stat.readAll().split(')');
+    return fields.size() > 1 && !fields.last().trimmed().startsWith('Z');
+}
+qint64 lastPid(const QString &file) {
+    const auto lines = read(file).trimmed().split('\n');
+    return lines.isEmpty() ? 0 : lines.last().split(' ').value(0).toLongLong();
+}
+}  // namespace
+
+// ── #1 measured voltage, estimate, failures, timeout and process lifetime ──
+static int voltage(NvidiaTab &tab, NvidiaTabTestAccess &a) {
+    auto *curve = a.curve();
+    VfCurveWidgetTestAccess w{*curve};
+    const int before = calls("smi-calls");
+    write("smi-mode", "875");
+    a.live()->setChecked(true);
+    CHECK(a.voltageJob());
+    CHECK(a.liveText().contains("estimated"));  // first poll: estimate until the measurement lands
+    CHECK(waitFor([&] { return !a.voltageJob(); }, 3000));
+    CHECK(w.live() == QVector<QPointF>{QPointF(875, 2265)});
+    CHECK(a.liveText() == QStringLiteral("2265 MHz · measured 875.0 mV"));
+    CHECK(read("smi-calls").contains(QByteArray(" -i ") + UUID + " -q -d VOLTAGE"));
+    CHECK(calls("smi-calls") == before + 1);
+
+    // One N/A: estimate, never the older measurement.
+    write("smi-mode", "na");
+    CHECK(a.poll());
+    CHECK(waitFor([&] { return !a.voltageJob(); }, 3000));
+    CHECK(a.liveText() == QStringLiteral("2265 MHz · estimated 900.0 mV"));
+    CHECK(w.live() == QVector<QPointF>{QPointF(900, 2265)});
+    // A second failure stops probing until the live view is switched on again.
+    write("smi-mode", "zero");
+    CHECK(a.poll());
+    CHECK(waitFor([&] { return !a.voltageJob(); }, 3000));
+    const int stopped = calls("smi-calls");
+    CHECK(a.poll());
+    CHECK(a.poll());
+    CHECK(!a.voltageJob() && calls("smi-calls") == stopped);
+    CHECK(a.liveText().contains("estimated"));
+    a.live()->setChecked(false);
+    CHECK(w.live().isEmpty() && a.liveText().isEmpty());
+    write("smi-mode", "garbage");
+    a.live()->setChecked(true);
+    CHECK(waitFor([&] { return !a.voltageJob(); }, 3000));
+    CHECK(calls("smi-calls") == stopped + 1 && a.liveText().contains("estimated"));
+
+    // A late reply after switching off is dropped.
+    a.live()->setChecked(false);
+    write("smi-mode", "late");
+    a.live()->setChecked(true);
+    CHECK(a.voltageJob());
+    a.live()->setChecked(false);
+    settle(700);
+    CHECK(w.live().isEmpty() && a.liveText().isEmpty());
+
+    // Delay: killed at 1.4 s, counted as a failure.
+    write("smi-mode", "slow");
+    a.live()->setChecked(true);
+    QElapsedTimer timer;
+    timer.start();
+    CHECK(waitFor([&] { return !a.voltageJob(); }, 4000));
+    CHECK(timer.elapsed() >= 1300 && timer.elapsed() < 2500);
+    CHECK(a.liveText().contains("estimated"));
+
+    // Hiding the tab ends a running nvidia-smi and the live view.
+    a.live()->setChecked(false);
+    a.live()->setChecked(true);
+    CHECK(waitFor([&] { return a.voltageJob() && a.voltageJob()->state() == QProcess::Running && lastPid("smi-calls"); }, 2000));
+    settle(100);
+    const qint64 pid = lastPid("smi-calls");
+    CHECK(alive(pid));
+    tab.hide();
+    CHECK(!a.voltageJob() && !a.live()->isChecked() && a.liveText().isEmpty() && w.live().isEmpty());
+    CHECK(waitFor([&] { return !alive(pid); }, 2000));
+    tab.show();
+    a.stopTimer();
+    CHECK(a.poll());
+
+    // No nvidia-smi installed: estimates only, nothing started.
+    a.tools({dir + QStringLiteral("/missing-nvidia-smi")});
+    const int none = calls("smi-calls");
+    a.live()->setChecked(true);
+    CHECK(!a.voltageJob() && calls("smi-calls") == none && a.liveText().contains("estimated"));
+    // Equal readback points: one ring per candidate, the range and their count.
+    qputenv("NVCURVE_FAKE_NVML_CLOCK", "2790");
+    CHECK(a.poll());
+    CHECK(w.live().size() == 2 && a.liveText() == QStringLiteral("2790 MHz · estimated 1075.0–1080.0 mV (2 candidates)"));
+    qputenv("NVCURVE_FAKE_NVML_CLOCK", "5000");
+    CHECK(a.poll());
+    CHECK(w.live().isEmpty() && a.liveText() == QStringLiteral("5000 MHz · outside curve"));
+    qputenv("NVCURVE_FAKE_NVML_CLOCK", "2265");
+    a.live()->setChecked(false);
+    a.tools({dir + QStringLiteral("/nvidia-smi")});
+
+    // Another GPU's readback: no live view, no process.
+    a.load(readback(), QStringLiteral("GPU-99999999-2222-3333-4444-555555555555"));
+    a.live()->setChecked(true);
+    CHECK(!a.live()->isChecked() && !a.voltageJob() && w.live().isEmpty());
+    CHECK(a.liveText() == QStringLiteral("Read the curve and verify the GPU first."));
+    a.load(readback(), QString::fromLatin1(UUID));
+    return EXIT_SUCCESS;
+}
+
+// ── #9 / #10 utilisation and P-state ───────────────────────────────────────
+static int status(NvidiaTabTestAccess &a, bool minimal) {
+    if (minimal) {
+        CHECK(a.poll());
+        CHECK(a.usage() == QStringLiteral("GPU — · MEM —") && a.state() == QStringLiteral("P—"));
+        CHECK(a.clock() == QStringLiteral("2265 MHz"));
+        return EXIT_SUCCESS;
+    }
+    CHECK(a.usageTip().contains("read/write"));
+    const std::pair<const char *, const char *> usage[]{{"0,100", "GPU 0% · MEM 100%"}, {"100,0", "GPU 100% · MEM 0%"},
+                                                         {"101,5", "GPU — · MEM —"}, {"5,101", "GPU — · MEM —"}};
+    for (const auto &[value, text] : usage) {
+        qputenv("NVCURVE_FAKE_NVML_UTIL", value);
+        CHECK(a.poll());
+        CHECK(a.usage() == QString::fromUtf8(text));
+    }
+    const std::pair<const char *, const char *> states[]{{"0", "P0"}, {"8", "P8"}, {"15", "P15"}, {"32", "P—"}, {"16", "P—"}};
+    for (const auto &[value, text] : states) {
+        qputenv("NVCURVE_FAKE_NVML_PSTATE", value);
+        CHECK(a.poll());
+        CHECK(a.state() == QString::fromUtf8(text));
+    }
+    qputenv("NVCURVE_FAKE_NVML_PSTATE", "8");
+    qputenv("NVCURVE_FAKE_NVML_UTIL", "12,34");
+    CHECK(a.poll());
+    CHECK(a.state() == QStringLiteral("P8"));
+    qputenv("NVCURVE_FAKE_NVML_LOST", "1");
+    CHECK(a.poll());
+    CHECK(a.usage() == QStringLiteral("GPU — · MEM —") && a.state() == QStringLiteral("P—"));
+    CHECK(a.clock() == QStringLiteral("— MHz"));
+    qunsetenv("NVCURVE_FAKE_NVML_LOST");
+    qunsetenv("NVCURVE_FAKE_NVML_PSTATE");
+    qunsetenv("NVCURVE_FAKE_NVML_UTIL");
+    CHECK(a.poll());
+    return EXIT_SUCCESS;
+}
+
+// ── #5 SM clock probe ─────────────────────────────────────────────────────
+static int probe(NvidiaTab &tab, NvidiaTabTestAccess &a) {
+    CHECK(calls("probe-calls") == 0);  // opening, polling and the live view never start CUDA
+    const auto run = [&](const char *mode, const QByteArray &output = {}, int exitCode = 0) {
+        qputenv("NVCURVE_TEST_PROBE", mode);
+        qputenv("NVCURVE_TEST_PROBE_OUT", output);
+        qputenv("NVCURVE_TEST_PROBE_EXIT", QByteArray::number(exitCode));
+        a.probe();
+        return waitFor([&] { return !a.clockJob(); }, 15000);
+    };
+    CHECK(run("canned", "2000 1880.00\n2000 1890.00\n2000 1900.00\n2000 1990.00\n"));
+    CHECK(a.probeText() == QStringLiteral("Possible stretching · gap 5.3%") && a.probeEnabled());
+    CHECK(a.log().contains("Reported / effective SM clock (MHz), accepted samples\n2000 1880.00\n2000 1890.00"));
+    CHECK(read("probe-calls").contains(QByteArray("--vf-clock-probe ") + UUID));
+    CHECK(run("canned", "2000 1980\n2000 1985\n2000 1990\n2000 1975\n"));
+    CHECK(a.probeText() == QStringLiteral("SM gap 0.9%"));  // median of 0.5, 0.75, 1, 1.25
+    CHECK(run("canned", {}, 3) && a.probeText() == QStringLiteral("Clocks unstable · retry"));
+    CHECK(run("canned", {}, 2) && a.probeText() == QStringLiteral("CUDA measurement unavailable"));
+    CHECK(run("canned", "2000 1880\n", 0) && a.probeText() == QStringLiteral("CUDA measurement unavailable"));
+    // Busy or hidden: nothing starts.
+    const int count = calls("probe-calls");
+    a.setBusy(true);
+    a.probe();
+    a.setBusy(false);
+    CHECK(!a.clockJob() && calls("probe-calls") == count);
+    // Closing the tab ends the child.
+    qputenv("NVCURVE_TEST_PROBE", "hang");
+    a.probe();
+    CHECK(a.clockJob() && !a.probeEnabled() && a.probeText() == QStringLiteral("Sampling…"));
+    CHECK(waitFor([&] { return calls("probe-calls") == count + 1; }, 3000));
+    const qint64 pid = lastPid("probe-calls");
+    tab.hide();
+    CHECK(!a.clockJob() && a.probeEnabled() && a.probeText().isEmpty());
+    CHECK(waitFor([&] { return !alive(pid); }, 2000));
+    a.probe();
+    CHECK(!a.clockJob());
+    tab.show();
+    a.stopTimer();
+    CHECK(a.poll());
+
+    // The real vfprobe::run against fake CUDA and NVML.
+    CHECK(run("real") && a.probeText() == QStringLiteral("SM gap 0.0%"));
+    CHECK(a.log().endsWith(QStringLiteral("accepted samples\n") + QStringLiteral("2000 2000.00\n").repeated(7) + QStringLiteral("2000 2000.00")));
+    // The first two of ten samples are discarded.
+    qputenv("NVCURVE_FAKE_CUDA_SAMPLES", "5000000:5500000,5000000:5500000,11000000:5500000,11000000:5500000,"
+                                           "11000000:5500000,11000000:5500000,11000000:5500000,11000000:5500000,"
+                                           "11000000:5500000,11000000:5500000");
+    CHECK(run("real") && a.probeText() == QStringLiteral("SM gap 0.0%") && !a.log().endsWith("909.09"));
+    qputenv("NVCURVE_FAKE_CUDA_SAMPLES", "10400000:5500000");  // 1890.9 MHz effective, 5.5 % gap
+    CHECK(run("real") && a.probeText() == QStringLiteral("Possible stretching · gap 5.5%"));
+    qputenv("NVCURVE_FAKE_CUDA_SAMPLES", "11000000:5500000,10400000:5500000");  // half the samples
+    CHECK(run("real") && a.probeText() == QStringLiteral("SM gap 2.7%"));
+    // Samples outside 5–6 ms are dropped: fewer than four valid ones.
+    qputenv("NVCURVE_FAKE_CUDA_SAMPLES", "8000000:4000000,11000000:5500000,13000000:6500000");
+    CHECK(run("real") && a.probeText() == QStringLiteral("Clocks unstable · retry"));
+    qunsetenv("NVCURVE_FAKE_CUDA_SAMPLES");
+    // SM clock moving during a sample.
+    qputenv("NVCURVE_FAKE_NVML_SM", "2000,2015");
+    CHECK(run("real") && a.probeText() == QStringLiteral("Clocks unstable · retry"));
+    qunsetenv("NVCURVE_FAKE_NVML_SM");
+    // CUDA lists the GPUs in another order than NVML: matched by UUID.
+    qputenv("NVCURVE_FAKE_CUDA_UUIDS", "aaaaaaaabbbbccccddddeeeeeeeeeeee,11111111222233334444555555555555");
+    CHECK(run("real") && a.probeText() == QStringLiteral("SM gap 0.0%"));
+    qputenv("NVCURVE_FAKE_CUDA_UUIDS", "aaaaaaaabbbbccccddddeeeeeeeeeeee");
+    CHECK(run("real") && a.probeText() == QStringLiteral("CUDA measurement unavailable"));
+    qunsetenv("NVCURVE_FAKE_CUDA_UUIDS");
+    qputenv("NVCURVE_FAKE_CUDA_JIT_FAIL", "1");
+    CHECK(run("real") && a.probeText() == QStringLiteral("CUDA measurement unavailable"));
+    qunsetenv("NVCURVE_FAKE_CUDA_JIT_FAIL");
+    // Invalid identities never load a library.
+    for (const char *id : {"", "GPU-1", "11111111-2222-3333-4444-555555555555xxxx", "GPU-11111111-2222-3333-4444-5555555555555"})
+        CHECK(vfprobe::run(id) == 2);
+    // A hung child is killed after 10 s.
+    QElapsedTimer timer;
+    timer.start();
+    CHECK(run("hang") && timer.elapsed() >= 9500 && a.probeText() == QStringLiteral("CUDA measurement unavailable"));
+    return EXIT_SUCCESS;
+}
+
+// ── Apply / trial revert outcomes and the core cap the tab did not set ─────
+static int applying(NvidiaTabTestAccess &a) {
+    a.load(readback(), QString::fromLatin1(UUID));
+    write("core-cap", R"({"max_mhz":null})");
+    a.capFile(dir + "/core-cap");
+    a.syncCap();
+    // Compensation without a cap is not sent (the helper refuses it) and survives such a profile.
+    a.comp()->setValue(90);
+    CHECK(a.cap()->value() < 210 && a.draft().value("gpu_clock_comp_mhz").isNull());
+    a.loadProfile({{"curve_deltas", QJsonObject{{"95", 15000}}}, {"gpu_clock_cap_mhz", QJsonValue()}, {"gpu_clock_comp_mhz", QJsonValue()}});
+    CHECK(a.comp()->value() == 90);
+    // A refused Apply keeps the draft and can be sent again.
+    const auto draft = a.draft();
+    for (int i = 0; i < 2; ++i) {
+        helperCalls.clear();
+        a.apply();
+        CHECK(helperCalls.size() == 1 && pendingOp == QStringLiteral("apply_gpu_offsets"));
+        reply({{"ok", false}});
+        CHECK(a.draft() == draft);
+    }
+    // A cap set elsewhere (scene, autoload, CLI) is shown first, not released.
+    write("core-cap", R"({"max_mhz":2490})");
+    helperCalls.clear();
+    a.apply();
+    CHECK(helperCalls.isEmpty() && a.cap()->value() == 2400);
+    a.apply();
+    CHECK(helperCalls.size() == 1);
+    CHECK(helperCalls.first().value("profile_data").toObject().value("gpu_clock_cap_mhz").toInt() == 2400);
+    reply({{"ok", false}});
+    // Turned off on purpose afterwards: released.
+    a.cap()->setValue(0);
+    helperCalls.clear();
+    a.apply();
+    CHECK(helperCalls.size() == 1);
+    CHECK(helperCalls.first().value("profile_data").toObject().value("gpu_clock_cap_mhz").isNull());
+    reply({{"ok", false}});
+    // An apply that ends after the time-out may have written the curve: its trial starts all the same.
+    a.trial()->findChild<QCheckBox *>()->setChecked(true);
+    a.apply();
+    CHECK(pendingTimeout);
+    std::exchange(pendingTimeout, {})();
+    CHECK(!a.trial()->running() && pendingReply);
+    std::exchange(pendingReply, {})({false, {}, QStringLiteral("timed out")});
+    CHECK(a.trial()->running());
+    a.trial()->cancel();
+    // A click on a selected point is no edit: a pending flatten stays. A drag is one.
+    a.loadProfile({{"flatten_from", 90}, {"flatten_mhz", 2400}});
+    a.curve()->resize(1200, 520);
+    VfCurveWidgetTestAccess w{*a.curve()};
+    w.select(95, 95);
+    const auto mouse = [&](QEvent::Type type, QPointF at) {
+        QMouseEvent e(type, at, at, Qt::LeftButton, type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(a.curve(), &e);
+    };
+    const auto before = a.curve()->points();
+    const QPointF at = w.pixel(95);
+    mouse(QEvent::MouseButtonPress, at);
+    mouse(QEvent::MouseButtonRelease, at);
+    CHECK(a.flatFrom() == 90 && a.curve()->points() == before);
+    mouse(QEvent::MouseButtonPress, at);
+    mouse(QEvent::MouseMove, at + QPointF(0, 40));
+    mouse(QEvent::MouseButtonRelease, at + QPointF(0, 40));
+    CHECK(a.flatFrom() == -1 && a.curve()->points()[95].y() < before[95].y());
+    // The ★ follows the GPU; a single entry counts while no GPU was read.
+    a.files(dir);
+    write("config.json", R"({"auto_load_profiles":{"GPU-0":"other","GPU-9":"mine"},"max_delta_khz":300000})");
+    a.uuid("GPU-9");
+    CHECK(a.t.defaultProfileName() == QStringLiteral("mine"));
+    a.uuid("GPU-5");
+    CHECK(a.t.defaultProfileName().isEmpty());
+    a.uuid(QString::fromLatin1(UUID));
+    // Edits stop at the helper's own limit; a loaded offset above it is refused before the password prompt.
+    a.refresh();
+    a.setOffset(95, 900);
+    CHECK(a.offset(95) == 300);
+    a.loadProfile({{"curve_deltas", QJsonObject{{"95", 400000}}}});
+    CHECK(a.offset(95) == 400);
+    helperCalls.clear();
+    a.apply();
+    CHECK(helperCalls.isEmpty() && a.log().contains("+400 MHz"));
+    a.setOffset(95, 15);
+    // A profile of another GPU is not loaded; one without a VRAM lock says that the active one stays.
+    a.gpuName("RTX A");
+    a.loadProfile({{"gpu_name", "RTX B"}, {"curve_deltas", QJsonObject{{"95", 30000}}}});
+    CHECK(a.offset(95) == 15);
+    write("mem-lock", R"({"min_mhz":0,"max_mhz":14001})");
+    a.loadProfile({{"gpu_name", "RTX A"}, {"curve_deltas", QJsonObject{{"95", 30000}}}});
+    CHECK(a.offset(95) == 30 && a.log().contains("14001 MHz"));
+    // The compensation of a profile is shown, but the measured value stays stored.
+    const auto storedComp = [] {
+        return QSettings(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/nvcurve-gui/state.ini",
+                         QSettings::IniFormat).value("core_cap_comp_mhz").toInt();
+    };
+    CHECK(storedComp() == 90);
+    a.loadProfile({{"gpu_clock_cap_mhz", 2400}, {"gpu_clock_comp_mhz", QJsonValue()}});
+    CHECK(a.comp()->value() == 0 && storedComp() == 90);
+    a.comp()->setValue(90);
+    // Save As asks before it replaces a profile and keeps its power limit.
+    write("old.json", R"({"name":"old","power_limit_w":120})");
+    const auto saveAs = [&](const QString &name, QMessageBox::StandardButton answer) {
+        helperCalls.clear();
+        QTimer::singleShot(0, [=] {
+            auto *input = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+            QTimer::singleShot(100, [=] {
+                if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) box->button(answer)->click();
+            });
+            input->setTextValue(name);
+            input->accept();
+        });
+        a.saveAs();
+    };
+    const auto saved = [] { return QJsonDocument::fromJson(helperCalls.first().value("content").toString().toUtf8()).object(); };
+    saveAs("old", QMessageBox::No);
+    CHECK(helperCalls.isEmpty());
+    saveAs("old", QMessageBox::Yes);
+    CHECK(helperCalls.size() == 1 && saved().value("power_limit_w").toInt() == 120 && saved().value("gpu_name") == "RTX A");
+    reply({{"ok", false}});
+    saveAs("new", QMessageBox::No);
+    CHECK(helperCalls.size() == 1 && saved().value("power_limit_w").isNull() && !helperCalls.first().value("replace_existing").toBool(true));
+    reply({{"ok", false}});
+    // A failed trial revert stays armed; a successful one ends the trial.
+    a.trial()->findChild<QCheckBox *>()->setChecked(true);
+    a.startTrial();
+    a.trial()->findChildren<QPushButton *>().last()->click();
+    CHECK(pendingOp == QStringLiteral("reset_gpu_curve") && !a.trial()->running());
+    reply({{"ok", false}});
+    CHECK(a.trial()->running());
+    a.trial()->findChildren<QPushButton *>().last()->click();
+    CHECK(pendingReply);
+    reply({{"ok", true}});
+    CHECK(!a.trial()->running());
+    a.trial()->findChild<QCheckBox *>()->setChecked(false);
+    return EXIT_SUCCESS;
+}
+
+// ── several GPUs: every request, limit record and default profile follows the selected card ──
+static int multiGpu(NvidiaTabTestAccess &a) {
+    a.load(readback(), QString::fromLatin1(UUID));
+    const auto gpu = [](int index, const char *uuid, const char *pci, int nvml) {
+        return QJsonObject{{"index", index}, {"name", "RTX"}, {"uuid", uuid}, {"pci_address", pci}, {"nvml_index", nvml}};
+    };
+    a.gpus({gpu(0, UUID, "0000:01:00.0", 1), gpu(1, "GPU-B", "0000:02:00.0", 0)});
+    CHECK(!a.gpuBox()->isHidden() && a.capFile().endsWith("/core_cap_1.json"));
+    a.files(dir);
+    write("config.json", R"({"auto_load_profiles":{"GPU-B":"second"}})");
+    CHECK(a.t.defaultProfileName().isEmpty());
+    a.cap()->setValue(2400);
+    // Not while a trial runs: its revert must reach the card it was applied to.
+    a.trial()->findChild<QCheckBox *>()->setChecked(true);
+    a.startTrial();
+    CHECK(!a.gpuBox()->isEnabled());
+    a.pick(1);
+    CHECK(a.gpuBox()->currentIndex() == 0 && a.cap()->value() == 2400);
+    a.trial()->cancel();
+    a.trial()->findChild<QCheckBox *>()->setChecked(false);
+    CHECK(a.gpuBox()->isEnabled());
+    helperCalls.clear();
+    a.pick(1);
+    CHECK(helperCalls.size() == 1 && helperCalls.first().value("op") == "read_gpu_curve" && helperCalls.first().value("gpu_index").toInt() == 1);
+    CHECK(a.capFile().endsWith("/core_cap_0.json") && a.cap()->value() < 210);  // the other card's cap is not carried over
+    CHECK(a.t.defaultProfileName() == QStringLiteral("second"));
+    reply({{"ok", false}});
+    helperCalls.clear();
+    a.apply();
+    CHECK(helperCalls.isEmpty());  // the curve on screen is the other card's
+    return EXIT_SUCCESS;
+}
+
+// ── the undervolt planner through the tab ───────────────────────────────────
+static int planning(QWidget &window, NvidiaTabTestAccess &a) {
+    a.plan();
+    CHECK(a.log().endsWith("Unlock editing and read the GPU curve first."));
+    unlockUi(&window);
+    CHECK(unlock::Manager::instance().unlocked());
+    const auto original = a.curve()->points();
+    const auto base = a.base();
+    a.comp()->setValue(90);
+    const int capBefore = a.cap()->value();
+    helperCalls.clear();
+    // Hold a stock clock 50 mV (ten points) lower.
+    const int clock = int(base[100].y());
+    int stock = 0;
+    while (base[stock].y() < clock) ++stock;
+    const int target = stock - 10;
+    QString summary;
+    bool opensAt50 = false;
+    onDialog([&](QDialog *d) {
+        auto *table = d->findChild<QTableWidget *>();
+        d->findChild<QSpinBox *>()->setValue(clock);
+        opensAt50 = table->rowCount() > 10 && table->currentRow() == 10;
+        table->setCurrentCell(9, 0);
+        table->setCurrentCell(10, 0);
+        for (auto *l : d->findChildren<QLabel *>()) if (l->text().contains("instead of")) summary = l->text();
+        d->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+    });
+    a.plan();
+    CHECK(opensAt50);
+    CHECK(summary == QStringLiteral("%1 mV instead of %2 mV").arg(base[target].x()).arg(base[stock].x()));
+    const auto planned = a.curve()->points();
+    for (int i = target; i < 127; ++i) CHECK(planned[i].y() == clock);
+    CHECK(a.flatFrom() == target && a.flatMhz() == clock && a.cap()->value() == clock && a.comp()->value() == 90);
+    const auto draft = a.draft();
+    CHECK(draft.value("flatten_from").toInt() == a.ids()[target] && draft.value("flatten_mhz").toInt() == clock);
+    CHECK(draft.value("gpu_clock_cap_mhz").toInt() == clock && draft.value("gpu_clock_comp_mhz").toInt() == 90);
+    // Opened again it stands on the draft's own row, so a crash is one row away from a safer plan.
+    int row = -1, hz = 0;
+    onDialog([&](QDialog *d) {
+        row = d->findChild<QTableWidget *>()->currentRow();
+        hz = d->findChild<QSpinBox *>()->value();
+        d->reject();
+    });
+    a.plan();
+    CHECK(row == 10 && hz == clock && a.curve()->points() == planned);
+    // One Undo step restores the curve, the cap and the pending flatten; Redo brings them back.
+    a.undo();
+    CHECK(a.curve()->points() == original && a.cap()->value() == capBefore && a.flatFrom() == -1);
+    a.redo();
+    CHECK(a.curve()->points() == planned && a.cap()->value() == clock && a.flatFrom() == target);
+    CHECK(helperCalls.isEmpty());  // a draft only
+    a.undo();
+
+    // Stale plan: a new readback, another draft or a lock while the dialog is open.
+    for (int change = 0; change < 3; ++change) {
+        onDialog([&](QDialog *d) {
+            if (change == 0) a.load(readback(15), QString::fromLatin1(UUID));
+            if (change == 1) a.setOffset(60, 15);
+            if (change == 2) unlock::Manager::instance().lock();
+            d->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        });
+        a.plan();
+        if (change == 2) {
+            if (pendingOp == QStringLiteral("lock")) reply({{"ok", true}, {"locked", true}});
+            unlockUi(&window);
+        }
+        CHECK(a.log().endsWith("Curve changed. Open the planner again."));
+        CHECK(a.flatFrom() == -1);
+        a.load(readback(), QString::fromLatin1(UUID));
+        CHECK(a.curve()->points() == original);
+    }
+    a.curve()->clearSelection();
+    return EXIT_SUCCESS;
+}
+
+// ── #2 / #21 / #22 / #23 / #6 VfCurveWidget ───────────────────────────────
+static int widget() {
+    VfCurveWidget curve;
+    VfCurveWidgetTestAccess w{curve};
+    curve.setToolTip(QStringLiteral("usage help"));
+    curve.resize(1200, 520);
+    QVector<QPointF> base, draft;
+    for (int i = 0; i < 127; ++i) base.append(QPointF(450 + 5 * i, baseMhz(i)));
+    draft = base;
+    for (int i = 90; i < 127; ++i) draft[i].setY(2400);
+    auto read = base;
+    read[100].setY(read[100].y() - 15);
+    curve.setReferenceCurves(base, read);
+    curve.setPoints(draft);
+    curve.fitAxes();
+    curve.show();
+    CHECK(waitFor([&] { return curve.isVisible(); }, 2000));
+    const auto paint = [&] { (void)curve.grab(); };  // paints through paintEvent, offscreen too
+    paint();
+    const qint64 first = w.background();
+    CHECK(first);
+    // Same size, live marker, hover: the static layer stays.
+    paint();
+    curve.setLivePoints({QPointF(900, 2265)});
+    paint();
+    CHECK(w.background() == first);
+    // Grab: one ring, two dashed guides and both axis tags.
+    const QImage marked = curve.grab().toImage();
+    curve.setLivePoints({QPointF(950, 2400)});
+    paint();
+    curve.setLivePoints({});
+    paint();
+    CHECK(w.background() == first);
+    const QImage clean = curve.grab().toImage();
+    curve.setLivePoints({});
+    QImage fresh = (curve.update(), curve.grab().toImage());
+    CHECK(clean == fresh && marked != clean);  // no trace left behind
+    // Partial repaints cover the old and the new marker: nothing is left behind.
+    PaintRegions regions;
+    curve.installEventFilter(&regions);
+    settle(50);
+    for (const QPointF v : {QPointF(452, 215), QPointF(900, 2265), QPointF(1078, 2400), QPointF(700, 1800)}) {
+        const auto previous = w.live();
+        regions.seen = {};
+        curve.setLivePoints({v});
+        settle(50);
+        CHECK((w.marker(v) - regions.seen).isEmpty());
+        if (!previous.isEmpty()) CHECK((w.marker(previous.first()) - regions.seen).isEmpty());
+    }
+    const QPointF last = w.live().first();
+    regions.seen = {};
+    curve.setLivePoints({});
+    settle(50);
+    CHECK((w.marker(last) - regions.seen).isEmpty());
+    curve.removeEventFilter(&regions);
+    // Above the visible range: the axis grows to show a measured clock.
+    curve.setLivePoints({QPointF(900, 3200)});
+    paint();
+    CHECK(w.background() != first);
+    curve.setLivePoints({});
+    // Resize, zoom, pan, references, font, DPR changes repaint the layer.
+    qint64 key = (paint(), w.background());
+    curve.resize(900, 400);
+    paint();
+    CHECK(w.background() != key);
+    key = w.background();
+    curve.setZoom(2.0);
+    paint();
+    CHECK(w.background() != key);
+    key = w.background();
+    curve.setPan(0.8);
+    paint();
+    CHECK(w.background() != key);
+    key = w.background();
+    curve.setReferenceVisibility(true, false);
+    paint();
+    CHECK(w.background() != key);
+    key = w.background();
+    QFont font = curve.font();
+    font.setPointSizeF(font.pointSizeF() + 2);
+    curve.setFont(font);
+    paint();
+    CHECK(w.background() != key);
+    key = w.background();
+    theme::saveColorNavIcons(!theme::colorNavIcons());  // any theme revision (isolated settings)
+    paint();
+    CHECK(w.background() != key);
+    key = w.background();
+    paint();
+    CHECK(w.background() == key);
+    curve.hide();
+    CHECK(!w.background());  // released while hidden
+    curve.show();
+    curve.fitAxes();
+    paint();
+    CHECK(w.background());
+
+    // #22 tooltips: point details, usage help elsewhere.
+    QToolTip::hideText();
+    const auto tipAt = [&](QPointF value) {
+        QToolTip::hideText();
+        const QRectF r = curve.rect();
+        Q_UNUSED(r);
+        // Find the pixel of the value through hit testing along the widget.
+        for (int x = 0; x < curve.width(); ++x) for (int y = 0; y < curve.height(); y += 2) {
+            QHelpEvent help(QEvent::ToolTip, QPoint(x, y), curve.mapToGlobal(QPoint(x, y)));
+            QApplication::sendEvent(&curve, &help);
+            if (QToolTip::isVisible() && QToolTip::text().startsWith(QStringLiteral("#%1 ").arg(int((value.x() - 450) / 5))))
+                return QToolTip::text();
+        }
+        return QString();
+    };
+    const auto tip = tipAt(draft[100]);
+    CHECK(tip == QStringLiteral("#100 · 950 mV · draft 2400 MHz\nBase 2415 MHz · offset -15 MHz\nLast read 2400 MHz · difference 0 MHz"));
+    CHECK(tipAt(draft[0]).startsWith("#0 · 450 mV · draft 210 MHz\nBase 210 MHz · offset 0 MHz"));
+    CHECK(tipAt(draft[126]).startsWith("#126 · 1080 mV · draft 2400 MHz"));
+    QToolTip::hideText();
+    QHelpEvent empty(QEvent::ToolTip, QPoint(3, 3), curve.mapToGlobal(QPoint(3, 3)));
+    QApplication::sendEvent(&curve, &empty);
+    CHECK(QToolTip::text() == QStringLiteral("usage help"));
+
+    // #6 anomaly flags appear and clear with the draft.
+    curve.setAnalysis(true);
+    auto bumped = draft;
+    bumped[50].setY(bumped[49].y() - 40);
+    curve.setPoints(bumped);
+    CHECK(w.anomaly(50) == QStringLiteral("Frequency reversal"));
+    CHECK(w.anomaly(90) == QStringLiteral("Sharp offset transition") || w.anomaly(89) == QStringLiteral("Sharp offset transition"));
+    curve.setPoints(base);
+    for (int i = 0; i < 127; ++i) CHECK(w.anomaly(i).isEmpty());
+
+    // #23 ↑/↓ 1, Ctrl 5, Shift 15 MHz, for one or many points.
+    QList<int> shifts;
+    QObject::connect(&curve, &VfCurveWidget::selectionShifted, [&](int d) { shifts.append(d); });
+    const auto key_ = [&](int k, Qt::KeyboardModifiers m) {
+        QKeyEvent press(QEvent::KeyPress, k, m);
+        QApplication::sendEvent(&curve, &press);
+    };
+    key_(Qt::Key_Up, Qt::NoModifier);  // nothing selected
+    CHECK(shifts.isEmpty());
+    w.select(40, 40);
+    key_(Qt::Key_Up, Qt::NoModifier);
+    key_(Qt::Key_Down, Qt::NoModifier);
+    key_(Qt::Key_Up, Qt::ControlModifier);
+    key_(Qt::Key_Down, Qt::ControlModifier);
+    key_(Qt::Key_Up, Qt::ShiftModifier);
+    key_(Qt::Key_Down, Qt::ShiftModifier);
+    key_(Qt::Key_Up, Qt::ShiftModifier | Qt::ControlModifier);
+    w.select(40, 60);
+    key_(Qt::Key_Up, Qt::ControlModifier);
+    CHECK((shifts == QList<int>{1, -1, 5, -5, 15, -15, 15, 5}));
+    CHECK(curve.selection().size() == 21);
+    return EXIT_SUCCESS;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 3 && QByteArray(argv[1]) == "--vf-clock-probe") {
+        const QByteArray mode = qgetenv("NVCURVE_TEST_PROBE");
+        if (mode == "real") return vfprobe::run(argv[2]);
+        if (QFile log(qEnvironmentVariable("NVCURVE_TEST_DIR") + "/probe-calls"); log.open(QIODevice::Append))
+            log.write(QByteArray::number(QCoreApplication::applicationPid()) + " --vf-clock-probe " + argv[2] + '\n');
+        if (mode == "hang") QThread::sleep(30);
+        std::fputs(qgetenv("NVCURVE_TEST_PROBE_OUT").constData(), stdout);
+        return qgetenv("NVCURVE_TEST_PROBE_EXIT").toInt();
+    }
+    const bool minimal = argc == 2 && QByteArray(argv[1]) == "--minimal";
+    const bool widgetOnly = argc == 2 && QByteArray(argv[1]) == "--widget";
+    QTemporaryDir home;
+    if (!home.isValid()) return 90;
+    dir = home.path();
+    qputenv("NVCURVE_TEST_DIR", dir.toUtf8());
+    for (const char *name : {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"})
+        qputenv(name, dir.toUtf8());
+    qunsetenv("NVCURVE_NVCURVE_FAKE");
+    QFile smi(dir + QStringLiteral("/nvidia-smi"));
+    if (!smi.open(QIODevice::WriteOnly)) return 91;
+    smi.write(QStringLiteral(
+        "#!/bin/sh\n"
+        "echo \"$$ $*\" >> '%1/smi-calls'\n"
+        "case \"$(cat '%1/smi-mode')\" in\n"
+        "  slow) exec sleep 30 ;;\n"
+        "  late) sleep 0.3; printf '        Graphics : 875.000 mV\\n' ;;\n"
+        "  na) printf '    Voltage\\n        Graphics                          : N/A\\n' ;;\n"
+        "  zero) printf '        Graphics : 0.000 mV\\n' ;;\n"
+        "  garbage) printf 'garbage\\n' ;;\n"
+        "  *) printf '    Voltage\\n        Graphics                          : 875.000 mV\\n' ;;\n"
+        "esac\n").arg(dir).toUtf8());
+    smi.close();
+    smi.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    write("smi-mode", "875");
+
+    QApplication app(argc, argv);
+    if (widgetOnly) return widget();
+    QWidget window;
+    window.resize(1844, 852);
+    auto *tab = new NvidiaTab(&window);
+    NvidiaTabTestAccess a{*tab};
+    a.skipFirstRead();
+    // Reopening the tab must never depend on the host's GPU or runtime power state.
+    a.pciDevices(dir + "/pci");
+    CHECK(QDir(dir).mkpath("pci/card0/power"));
+    write("pci/card0/vendor", "0x10de\n");
+    write("pci/card0/class", "0x030000\n");
+    write("pci/card0/power/runtime_status", "suspended\n");
+    // Fixed system locations only; Gentoo's nvidia-drivers installs nvidia-smi in /opt/bin.
+    if (!a.tools().contains(QStringLiteral("/usr/bin/nvidia-smi")) || !a.tools().contains(QStringLiteral("/opt/bin/nvidia-smi"))) return 93;
+    for (const auto &path : a.tools()) if (!path.startsWith('/')) return 94;
+    a.tools({dir + QStringLiteral("/nvidia-smi")});
+    // Slow warm-device initialization must not block the show event or GUI event loop.
+    qputenv("NVCURVE_FAKE_NVML_INIT_DELAY_MS", "650");
+    window.show();
+    tab->resize(window.size());
+    if (!waitFor([&] { return tab->isVisible(); }, 2000)) return 92;
+    a.stopTimer();
+    CHECK(a.pendingStats());
+    bool eventDelivered = false;
+    QTimer::singleShot(0, &window, [&] { eventDelivered = true; });
+    CHECK(waitFor([&] { return eventDelivered; }, 300));
+    CHECK(a.pendingStats());
+    CHECK(a.poll());
+    qunsetenv("NVCURVE_FAKE_NVML_INIT_DELAY_MS");
+    CHECK(a.metricCaptions().size() == 8);
+    if (int rc = status(a, minimal)) return rc;
+    if (minimal) return EXIT_SUCCESS;
+    a.load(readback(), QString::fromLatin1(UUID));
+    if (int rc = voltage(*tab, a)) return rc;
+    if (int rc = probe(*tab, a)) return rc;
+    const auto reads = [] {
+        return std::count_if(helperCalls.cbegin(), helperCalls.cend(), [](const QJsonObject &call) {
+            return call.value("op") == QStringLiteral("read_gpu_curve");
+        });
+    };
+    CHECK(reads() == 0);  // both reopens above had a suspended card
+    if (int rc = planning(window, a)) return rc;
+    if (int rc = applying(a)) return rc;
+    a.load(readback(), QString::fromLatin1(UUID));
+    write("pci/card0/power/runtime_status", "active\n");
+    tab->hide();
+    tab->show();
+    a.stopTimer();
+    CHECK(waitFor([&] { return reads() == 1; }, 2000));
+    CHECK(pendingOp == QStringLiteral("read_gpu_curve"));
+    reply({{"ok", false}});  // no real helper output file in this fixture
+    if (int rc = multiGpu(a)) return rc;
+    if (int rc = widget()) return rc;
+    return EXIT_SUCCESS;
+}

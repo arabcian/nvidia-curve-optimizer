@@ -21,7 +21,15 @@ and draws it. This may raise a `pkexec` password prompt (depending on the polkit
 security level chosen at install time). Only one window can run at a time.
 
 The **Theme** box in the header switches between 21 colour palettes; the new
-palette is applied after a restart (the app offers to restart itself).
+palette is applied at once. **Language** offers English and Turkish and restarts the app.
+
+### Unlock PIN
+
+The lock button in the header guards every new value: curves, clocks, PowerMizer, saving
+profiles and driver options. The first click asks for a 4-digit PIN to set (administrator
+password once), later clicks ask for that PIN. Reading, the resets and **Apply Profile**
+work while the window is locked. Closing the window or leaving it idle for 10 minutes locks it again. A forgotten PIN is
+replaced the same way it was set.
 
 ## The window, top to bottom
 
@@ -72,6 +80,12 @@ Voltage (mV) on the X axis, frequency (MHz) on the Y axis.
   `Space` toggles the current point, `Esc` clears the selection.
 - Mouse wheel zooms at the cursor, `Shift`+wheel pans, `+`/`−` zoom, `0` fits
   (also the **Fit** button; the **Zoom** and pan sliders do the same).
+- **Show live V/F** marks where the GPU runs now: the measured voltage when the driver
+  reports one, otherwise the points whose clock matches the last read-back.
+- **Undervolt planner…** lists, for a clock, the lower voltages of this GPU's curve that could
+  hold it; the chosen row becomes a draft you still have to validate and apply.
+- **Measure SM clock** runs a short CUDA load and compares the reported with the effective clock.
+- **Point comparison…**, **V/F History** and **Validate Draft** never write to the GPU.
 - **Selected / Voltage / Freq / Offset** show the active point; the MHz box next
   to them sets the total offset of the selected point(s).
 - **Flatten after index** — every point above that index gets the same frequency

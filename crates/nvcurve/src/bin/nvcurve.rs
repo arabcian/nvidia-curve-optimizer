@@ -28,6 +28,7 @@ commands:
   write     --reset | --reset-all [--dry-run]
   snapshot  save | restore [--file F] | list
   gpus      [--json]                             List NVIDIA GPUs (--gpu N takes the [N] index)
+  driver-options                                NVIDIA module options as JSON (modprobe.d, read-only)
   profile   list | save NAME | apply NAME | default (NAME | --clear)
   memlock   status | set (--max MHz | --to-max) [--min MHz] | reset
   sensors   [--json] [--raw]                     Hotspot + VRAM temps, throttle reasons, PowerMizer
@@ -125,7 +126,8 @@ fn print_curve(s: &CurveState, voltage: Option<u32>, full: bool) {
     let mut parts = vec![format!("{gpu_n} GPU core points")];
     if mem_n > 0 { parts.push(format!("{mem_n} memory points")); }
     parts.push(format!("{} total", gpu_n + mem_n));
-    println!("Curve: {}  (domains from {})\n", parts.join(", "), s.domain_source);
+    println!("Curve: {}  (domains from {})", parts.join(", "), s.domain_source);
+    println!("Base clocks: {}\n", s.base_note);
 
     let current = voltage.and_then(|v| s.points.iter().position(|p| p.volt_uv > 0 && (p.volt_uv as i64 - v as i64).abs() < 10_000));
     let mut prev = None;
@@ -324,26 +326,29 @@ fn cmd_write(a: &Args, cfg: &Config) {
     }
 
     if cfg.auto_snapshot {
-        snapshot::save(g, &name, &cfg.snapshot_dir, cfg.max_snapshots, Some(raw.bytes()));
+        snapshot::save(g, &name, &cfg.snapshot_dir, Some(cfg.max_snapshots), Some(raw.bytes()));
     }
     let (rc, d) = vfcurve::write_offsets(g, &deltas, false, false, Some(raw.bytes()));
     if rc != 0 {
-        // -997 / "read-back failed": the driver took the table and the check after it did not hold.
+        // The driver may have taken the table (its own error, or the check after it did not hold).
         // Put the previous offsets of the points written back (same rollback profile apply makes).
         // Rejections before the driver call (-998, -999 setup) changed nothing: no second write.
-        let landed = rc > 0 || rc == -997 || (rc == -999 && d.contains("write returned success"));
-        let rollback = if landed {
+        let rollback = if vfcurve::write_may_have_landed(rc, &d) {
             let before = vfcurve::parse_ct_entries(raw.bytes());
             let previous: vfcurve::PointDeltas = deltas.keys()
-                .filter_map(|&i| usize::try_from(i).ok().and_then(|i| before.get(i)).map(|&(d, _)| (i as i64, i64::from(d))))
+                .filter_map(|&i| usize::try_from(i).ok().and_then(|i| before.get(i)).map(|&(d, _)| (i, i64::from(d))))
                 .collect();
             Some(match vfcurve::restore_offsets_verified(g, &previous) {
                 Ok(()) => "previous offsets restored and verified".to_owned(),
-                Err(e) => format!("ROLLBACK FAILED ({e}) — read the curve and reset it before continuing"),
+                Err(e) => {
+                    nvcurve::ocjournal::record_live(a.gpu(), g, "unverified (failed write)");
+                    format!("ROLLBACK FAILED ({e}) — read the curve and reset it before continuing")
+                }
             })
         } else { None };
         die(1, format!("Write failed ({rc}): {d}{}", rollback.map(|r| format!("\n{r}")).unwrap_or_default()));
     }
+    nvcurve::ocjournal::record_live(a.gpu(), g, "offsets written with nvcurve");
     println!("Write OK — {} point(s) updated.", deltas.len());
     // Points that would have dropped to 0 MHz were raised to their floor.
     if let Some(notes) = d.split_once(" [").map(|x| x.1.trim_end_matches(']')) {
@@ -358,7 +363,7 @@ fn cmd_snapshot(a: &Args, cfg: &Config) {
         Some("save") => {
             require_root();
             let (g, name) = open_gpu(a);
-            match snapshot::save(g, &name, &cfg.snapshot_dir, cfg.max_snapshots, None) {
+            match snapshot::save(g, &name, &cfg.snapshot_dir, None, None) {
                 Some(p) => println!("Snapshot saved: {}", p.display()),
                 None => die(1, "Failed to save snapshot."),
             }
@@ -369,6 +374,7 @@ fn cmd_snapshot(a: &Args, cfg: &Config) {
             if let Err(e) = snapshot::restore(g, &cfg.snapshot_dir, a.val("--file")) {
                 die(1, format!("Restore failed — {e}"));
             }
+            nvcurve::ocjournal::record_live(a.gpu(), g, "snapshot restored with nvcurve");
             println!("Snapshot restored.");
         }
         Some("list") => {
@@ -429,16 +435,36 @@ fn cmd_profile(a: &Args, cfg: &Config) {
             // ClockBoostTable deltas would be applied on top of it.
             let curve_deltas: Map<String, Value> = s.points.iter().filter(|p| p.domain == Domain::Gpu && p.delta_khz != 0)
                 .map(|p| (p.index.to_string(), json!(p.delta_khz))).collect();
-            // NVML can't report an active mem lock; carry it over from an existing profile.
+            // NVML can't report an active core cap or VRAM lock: take the ones last set through nvcurve
+            // this boot, else carry them over from an existing profile.
             let existing = profile_path(&cfg.profile_dir, n).filter(|p| p.exists()).and_then(|p| load_profile(&p).ok());
+            let mhz = |v: u32| Some(i64::from(v));
+            let old_cap = existing.as_ref().and_then(|e| e.gpu_clock_cap_mhz);
+            let old_comp = existing.as_ref().and_then(|e| e.gpu_clock_comp_mhz);
+            let (cap, comp) = match limits::recorded_lock("core_cap", idx) {
+                // The record includes the compensation: keep the profile's split when it gives the same cap.
+                Some(Some((_, max))) if old_cap.is_some_and(|c| c + old_comp.unwrap_or(0) == i64::from(max)) => (old_cap, old_comp),
+                Some(Some((_, max))) => (mhz(max), None),
+                Some(None) => (None, None),
+                None => {
+                    println!("NOTE: no core cap was set through nvcurve this boot; one set by another tool can't be read{}.",
+                             old_cap.map_or(String::new(), |c| format!(". Keeping the profile's {c} MHz")));
+                    (old_cap, old_comp)
+                }
+            };
+            let (lock_min, lock_max) = match limits::recorded_lock("mem_lock", idx) {
+                Some(Some((min, max))) => (mhz(min), mhz(max)),
+                Some(None) => (None, None),
+                None => (existing.as_ref().and_then(|e| e.mem_locked_min_mhz), existing.as_ref().and_then(|e| e.mem_locked_max_mhz)),
+            };
+            let shown = |v: Option<i64>| v.map_or("none".to_owned(), |v| format!("{v} MHz"));
+            println!("Core cap: {}, VRAM lock: {}.", shown(cap.map(|c| c + comp.unwrap_or(0))), shown(lock_max));
             let data = ProfileData {
                 name: n.into(), gpu_name: gname, curve_deltas,
                 mem_offset_mhz: limits::get_clock_offsets(idx).mem_offset_mhz.map(i64::from),
                 power_limit_w: limits::get_power_limit(idx).power_limit_w.map(i64::from),
-                mem_locked_min_mhz: existing.as_ref().and_then(|e| e.mem_locked_min_mhz),
-                mem_locked_max_mhz: existing.as_ref().and_then(|e| e.mem_locked_max_mhz),
-                gpu_clock_cap_mhz: existing.as_ref().and_then(|e| e.gpu_clock_cap_mhz),
-                gpu_clock_comp_mhz: existing.as_ref().and_then(|e| e.gpu_clock_comp_mhz),
+                mem_locked_min_mhz: lock_min, mem_locked_max_mhz: lock_max,
+                gpu_clock_cap_mhz: cap, gpu_clock_comp_mhz: comp,
                 // a snapshot of the GPU's deltas, not a flatten request
                 flatten_from: None, flatten_mhz: None,
             };
@@ -460,6 +486,7 @@ fn cmd_profile(a: &Args, cfg: &Config) {
             require_root();
             let msg = ops::apply_profile_verified(a.gpu(), n, cfg, 1)
                 .unwrap_or_else(|e| die(1, format!("Profile '{n}': {e}")));
+            if let Some(path) = profile_path(&cfg.profile_dir, n) { nvcurve::ocjournal::record_profile(a.gpu(), n, &path); }
             println!("{msg}");
         }
         _ => die(2, "usage: nvcurve profile list|save NAME|apply NAME|default (NAME|--clear)"),
@@ -579,10 +606,13 @@ fn cmd_reset_all(a: &Args) {
         return;
     }
     require_root();
-    let (done, errs) = ops::reset_everything(a.gpu());
-    for d in &done { println!("✓ {d}"); }
-    for e in &errs { eprintln!("✗ {e}"); }
-    if !errs.is_empty() { exit(1); }
+    let r = ops::reset_everything(a.gpu());
+    for d in &r.done { println!("✓ {d}"); }
+    for (k, v) in &r.components {
+        if v != "verified" && v != "unchanged" { eprintln!("· {k}: {}", v.as_str().unwrap_or("?")); }
+    }
+    for e in &r.errs { eprintln!("✗ {e}"); }
+    if !r.ok() { exit(1); }
 }
 
 /// Mirror the root helper's plausible field bounds without replacing its
@@ -621,24 +651,6 @@ fn validate_draft_fields(draft: &Map<String, Value>, max_delta: i64) -> Result<(
     Ok(())
 }
 
-#[cfg(test)]
-mod draft_tests {
-    use super::*;
-    #[test]
-    fn read_only_draft_schema_rejects_bad_values_before_gpu_access() {
-        for bad in [json!({"name":"_live","curve_deltas":{"01":0}}),
-            json!({"name":"_live","curve_deltas":{"1":900000}}),
-            json!({"name":"_live","curve_deltas":{"1":true}}),
-            json!({"name":"_live","mem_locked_min_mhz":2000,"mem_locked_max_mhz":1000}),
-            json!({"name":"_live","gpu_clock_cap_mhz":99999}),
-            json!({"name":"_live","unknown":null})] {
-            assert!(validate_draft_fields(bad.as_object().unwrap(), 200000).is_err());
-        }
-        let good = json!({"name":"_live","curve_deltas":{"1":-15000},"gpu_clock_cap_mhz":null});
-        assert!(validate_draft_fields(good.as_object().unwrap(), 200000).is_ok());
-    }
-}
-
 /// Explicit user-requested validation. Never calls require_root or writes a
 /// profile, snapshot, journal or GPU setting. It can read/wake the chosen GPU.
 fn cmd_validate_draft(a: &Args, cfg: &Config) {
@@ -675,8 +687,10 @@ fn main() {
     let writes = matches!((c0, c1), (Some("write" | "reset-all" | "autoload"), _)
         | (Some("snapshot"), Some("restore")) | (Some("profile"), Some("apply"))
         | (Some("memlock"), Some("set" | "reset")) | (Some("powermizer"), Some("set")));
+    if c0 == Some("autoload") && a.flag("--dry-run") { die(2, "autoload does not support --dry-run"); }
     let sensor_probe = c0 == Some("sensors");
-    let _lock = ((writes || sensor_probe) && !a.flag("--dry-run") && unsafe { libc::geteuid() } == 0)
+    let as_root = unsafe { libc::geteuid() } == 0;
+    let _lock = ((writes || sensor_probe) && !a.flag("--dry-run") && as_root)
         .then(|| ops::gpu_write_lock().unwrap_or_else(|e| die(1, format!("nvcurve: {e}"))));
     match a.pos.first().map(String::as_str) {
         Some("read") => cmd_read(&a),
@@ -685,15 +699,34 @@ fn main() {
         Some("write") => cmd_write(&a, &cfg),
         Some("snapshot") => cmd_snapshot(&a, &cfg),
         Some("gpus") => cmd_gpus(&a),
+        Some("driver-options") => println!("{}", nvcurve::nvreg::describe()),
         Some("profile") => cmd_profile(&a, &cfg),
         Some("memlock") => cmd_memlock(&a),
         Some("sensors") => cmd_sensors(&a),
         Some("powermizer") => cmd_powermizer(&a),
         Some("reset-all") => cmd_reset_all(&a),
-        Some("autoload") => { exit(run_autoload(&cfg)) }
+        Some("autoload") => exit(run_autoload(&cfg)),
         Some(c @ ("serve" | "daemon" | "verify" | "setup" | "service")) =>
             die(2, format!("nvcurve: '{c}' is not ported yet in the Rust build")),
         Some(c) => die(2, format!("nvcurve: unknown command '{c}'\n\n{USAGE}")),
         None => { print!("{USAGE}"); exit(2); }
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+    #[test]
+    fn read_only_draft_schema_rejects_bad_values_before_gpu_access() {
+        for bad in [json!({"name":"_live","curve_deltas":{"01":0}}),
+            json!({"name":"_live","curve_deltas":{"1":900000}}),
+            json!({"name":"_live","curve_deltas":{"1":true}}),
+            json!({"name":"_live","mem_locked_min_mhz":2000,"mem_locked_max_mhz":1000}),
+            json!({"name":"_live","gpu_clock_cap_mhz":99999}),
+            json!({"name":"_live","unknown":null})] {
+            assert!(validate_draft_fields(bad.as_object().unwrap(), 200000).is_err());
+        }
+        let good = json!({"name":"_live","curve_deltas":{"1":-15000},"gpu_clock_cap_mhz":null});
+        assert!(validate_draft_fields(good.as_object().unwrap(), 200000).is_ok());
     }
 }

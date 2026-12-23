@@ -4,11 +4,11 @@
 <policyconfig>
   <vendor>nvcurve-gui</vendor>
   <!--
-    nvcurve-gui — polkit actions. Two actions, one per Rust root helper, each pinned to its helper by
+    nvcurve-gui — polkit actions. Three actions, one per Rust root helper, each pinned to its helper by
     org.freedesktop.policykit.exec.path (without that annotation pkexec falls back to the generic
     org.freedesktop.policykit.exec action and asks for a password on every call, with no caching).
-    @LIBEXEC@ is replaced by install.sh. Both helpers are installed root:root under @LIBEXEC@:
-    nvcurve-root-helper 0700, nvcurve-sensors 0755, so a non-root user cannot swap their content.
+    @LIBEXEC@ is replaced by install.sh. The helpers are installed root:root under @LIBEXEC@:
+    nvcurve-root-helper 0700, nvcurve-sensors and nvcurve-pin-helper 0755, so a non-root user cannot swap their content.
 
     The password-free grant (wheel/sudo, local active session) comes only from
     /etc/polkit-1/rules.d/49-nvcurve-gui.rules (security level 1). The defaults below are the safe
@@ -33,6 +33,16 @@
     <!-- Read-only, fixed register offsets, no input: the active local session gets it without a prompt. -->
     <defaults><allow_any>auth_admin</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>yes</allow_active></defaults>
     <annotate key="org.freedesktop.policykit.exec.path">@LIBEXEC@/nvcurve-sensors</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+  <!-- Sets the unlock PIN: the administrator password every time, never kept. -->
+  <action id="com.nvcurve.gui.set-pin">
+    <description>Set the nvcurve-gui unlock PIN</description>
+    <description xml:lang="tr">nvcurve-gui kilit açma PIN’ini belirle</description>
+    <message>Authentication is required to set the unlock PIN</message>
+    <message xml:lang="tr">Kilit açma PIN’ini belirlemek için kimlik doğrulama gerekiyor</message>
+    <defaults><allow_any>auth_admin</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@LIBEXEC@/nvcurve-pin-helper</annotate>
     <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
 </policyconfig>

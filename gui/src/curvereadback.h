@@ -10,7 +10,8 @@ namespace curvereadback {
 inline bool verifiedDevice(const QJsonObject &d) {
     static const QRegularExpression uuid(QStringLiteral("^GPU-[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$"));
     static const QRegularExpression pci(QStringLiteral("^[0-9a-fA-F]{4,8}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\\.[0-7]$"));
-    return d.value("schema").toInt() == 1 && d.value("mapping").toString() == QStringLiteral("single_visible_physical_gpu") &&
+    const QString mapping = d.value("mapping").toString();  // unique_pci_bus: one of several GPUs
+    return d.value("schema").toInt() == 1 && (mapping == QStringLiteral("single_visible_physical_gpu") || mapping == QStringLiteral("unique_pci_bus")) &&
         uuid.match(d.value("uuid").toString()).hasMatch() && pci.match(d.value("pci").toString()).hasMatch() &&
         !d.value("driver").toString().isEmpty() && !d.value("vbios").toString().isEmpty() &&
         d.value("driver").toString().size() <= 128 && d.value("vbios").toString().size() <= 128;

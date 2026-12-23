@@ -1,6 +1,5 @@
 // Unit test for Health → Curve stability → GPU test (gpustress.cpp). Plain asserts, like memtest_test.cpp.
 #include "../src/gpustress.h"
-#include "../src/vfcoverage.h"
 
 #include <QCoreApplication>
 #include <QTemporaryDir>
@@ -19,14 +18,6 @@ static Run fed(const QStringList &lines) {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
-
-    const std::vector<double> curve{700, 1200, 1600, 1600};
-    auto coverage = vfcoverage::add({}, curve, 0);
-    coverage = vfcoverage::add(std::move(coverage), curve, 1300);
-    coverage = vfcoverage::add(std::move(coverage), curve, 1800);
-    CHECK(coverage.samples == 2 && coverage.observedPoints() == 2);
-    CHECK(coverage.lowest() == 2 && coverage.highest() == 3);
-    CHECK(vfcoverage::pointFor(curve, 1600) == 2);
 
     const Run unstable = fed({R"({"ev":"end","status":"fail","passes":0,"errors":0,"msg":"no two runs agreed"})"});
     CHECK(verdict(unstable, 1, false, false, 0) == Verdict::Fail);
@@ -76,6 +67,12 @@ int main(int argc, char **argv) {
     CHECK(isGpuFault("xid", 79) && isGpuFault("xid", 13) && isGpuFault("amdgpu", 0));
     CHECK(!isGpuFault("xid", 45) && !isGpuFault("xid", 154));  // follow-ups of another Xid
     CHECK(!isGpuFault("mce", 0) && !isGpuFault("igpu", 0) && !isGpuFault("gsp", 0) && !isGpuFault("lockup", 0));
+
+    // Kernel log records: only this GPU's Xids, without follow-ups.
+    const QByteArray kmsg = "3,900,100,-;NVRM: Xid (PCI:0000:01:00): 79, pid=1, GPU has fallen off the bus.\n SUBSYSTEM=pci\n"
+                            "3,901,101,-;NVRM: Xid (PCI:0000:01:00): 45, pid=1, Ch 00000008\n"
+                            "3,902,102,-;NVRM: Xid (PCI:0000:02:00): 13, pid=1, Graphics Exception\n6,903,103,-;usb 1-1: Xid 13\n";
+    CHECK(countFaults(kmsg, "0000:01:00.0") == 1 && countFaults(kmsg, "0000:02:00.0") == 1 && countFaults(kmsg, "0000:03:00.0") == 0);
 
     // Verdict: every branch.
     CHECK(verdict(ok, 0, false, false, 0) == Verdict::Pass);

@@ -14,37 +14,55 @@
 class QApplication;
 
 namespace theme {
-// Graphite with an amber signal. Surfaces step up in small, even increments
+// Graphite with a mist-blue accent. Surfaces step up in small, even increments
 // (window → card → inner panel → control → hover); text you type into sits in
 // a recessed WELL, below the card, so "type here" and "press here" read apart
-// at a glance. Borders are hairlines that separate, they never frame. Amber is
+// at a glance. Borders are hairlines that separate, they never frame. The accent is
 // reserved for what is active: the selected tab, primary actions, slider fill,
 // checked state, focus.
 // Values of the active palette (see PALETTES in theme.cpp), set by load()
 // before any widget exists. Stable addresses after load(); GUI-thread only.
-inline const char *BG0 = "#121316", *BG1 = "#191a1e", *BG2 = "#202126", *BG3 = "#292a30",
-    *BG4 = "#34363d", *WELL = "#0e0f11", *BORDER = "#2f3137", *BORDER_SOFT = "#24252a", *FG = "#e8e6e3",
-    *FG_DIM = "#b4b2ae", *MUTED = "#9e9ea3", *ACCENT = "#eba55b", *ACCENT_SOFT = "#a9773f",
-    *OK = "#8fc486", *WARN = "#e6c065", *DANGER = "#ea8076", *DANGER_SOFT = "#8e4841",
-    *INFO = "#7fb1d5", *PURPLE = "#b79be2";
-inline constexpr int FONT_PT = 9, RADIUS = 10;
+inline const char *BG0 = "#151c26", *BG1 = "#1f2834", *BG2 = "#252f3c", *BG3 = "#2c3644",
+    *BG4 = "#333e4e", *WELL = "#10161e", *BORDER = "#485567", *BORDER_SOFT = "#2e3948", *FG = "#dfe2e6",
+    *FG_DIM = "#b6bcc1", *MUTED = "#a7aeb9", *ACCENT = "#9fbfd4", *ACCENT_SOFT = "#688da6",
+    *OK = "#90c491", *WARN = "#e3c072", *DANGER = "#eb9793", *DANGER_SOFT = "#8c4a48",
+    *INFO = "#84b4d8", *PURPLE = "#bba3e0";
+inline constexpr int FONT_PT = 9, RADIUS = 14;
+/// Layout scale, on a 4 px grid: margins and gaps use these names, not literals.
+inline constexpr int GAP_XS = 4, GAP_S = 8, GAP_M = 12, GAP_L = 16, GAP_XL = 24;
+/// Control height: buttons, line edits, combos and spin boxes on one row line up.
+inline constexpr int CONTROL_H = 24;
+/// Type scale (points at the default 9 pt; the typography preference scales all four).
+inline constexpr int TITLE_PT = 13, SECTION_PT = 10, BODY_PT = FONT_PT, SMALL_PT = 8;
 /// Brand mark at the start of the header bezel (MainWindow): icon size, its x and
-/// the gap to the "NVCurve" wordmark. The page rail starts at brandInset().
+/// the gap to the "NVIDIA Curve Optimizer" wordmark. The page rail starts at brandInset().
 inline constexpr int BRAND_X = 16, BRAND_ICON = 22, BRAND_GAP = 9;
 int brandInset();
+
+/// Per-profile colour, after the Legion power-button LED: Quiet/Power Saver
+/// blue, Balanced white, Performance red, Custom purple (Extreme: magenta).
+QString profileAccent(const QString &profile);
 
 /// Premade palettes: (id, display name), in menu order.
 QList<QPair<QString, QString>> themes();
 QString currentTheme();
 /// Three-colour preview for the theme combobox; no theme changes or I/O.
 QIcon themePreviewIcon(const QString &id);
-/// Experimental interface is selected by default on this branch; classic remains available.
-bool experimentalEnabled();
-bool saveUiMode(bool experimental);
 /// Density is a startup presentation preference; no hardware state changes.
 bool compactDensity();
 bool saveCompactDensity(bool compact);
+/// Navigation icons: per-page colours, or one neutral stroke (default).
+/// Saving refreshes bound icons in place; no hardware state changes.
+bool colorNavIcons();
+bool saveColorNavIcons(bool on);
+/// Accent colour used instead of the palette's own, with every palette ("#rrggbb"; empty: the palette's own).
+/// Saved and applied in place; adjusted per palette until it is readable there.
+QString accentPreference();
+bool applyLiveAccent(QApplication &app, const QString &color);
 struct Typography { QString family, numericFamily; int points = FONT_PT; };
+/// Titles of pages, cards and groups: the accent, which every palette keeps readable on its
+/// surfaces. Light palettes keep the text colour.
+const char *heading();
 Typography typographyPreference();
 bool saveTypography(const Typography &value);
 /// Reads the saved choice (~/.config/nvcurve-gui/gui.ini) and sets the tokens.
@@ -55,7 +73,9 @@ QStringList paletteTokenNames();
 struct ContrastCheck { QString role, foreground, background; double ratio, target; bool exempt = false; };
 /// WCAG sRGB contrast for opaque colors; invalid palette -> no checks.
 double contrastRatio(const QColor &a, const QColor &b);
+QColor contrastingTextColor(const QColor &background);
 QList<ContrastCheck> contrastChecks(const QStringList &colors);
+bool validPaletteColor(const QString &color);
 bool validCustomPalette(const QStringList &colors);
 /// Draft-only correction of the audited opaque token pairs; no settings or hardware writes.
 std::optional<QStringList> repairPaletteContrast(const QStringList &colors);

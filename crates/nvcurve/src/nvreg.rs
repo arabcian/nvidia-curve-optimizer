@@ -1,9 +1,8 @@
 //! NVIDIA kernel module options (modprobe.d) — a curated, validated subset.
 //!
-//! nvcurve owns one file, loaded last (`zz-` sorts after the usual nvidia.conf),
-//! so its values win over other modprobe.d files; the kernel command line
-//! still wins over all of them. Changes apply the next time the module loads
-//! (reboot); an initramfs that carries the nvidia modules must be rebuilt.
+//! nvcurve writes its own drop-in. modprobe combines options in filename
+//! order, then adds kernel command-line options. Changes take effect on module
+//! reload. An initramfs carrying the NVIDIA modules must be rebuilt.
 
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -126,11 +125,15 @@ pub fn validate(p: &Param, v: &str) -> Result<String, String> {
             if !ok { return Err(format!("{}: absolute path of letters, digits, / _ . - only", p.name)); }
             // The driver dumps video memory there at suspend: the directory and every parent must be
             // root-owned, and a world-writable one sticky (/var/tmp passes, a user's directory does not).
-            if !root_dir_chain(Path::new(v)) {
+            let real = std::fs::canonicalize(v).map_err(|e| format!("{}: {v}: {e}", p.name))?;
+            let canonical = real.to_str().filter(|s| s.len() <= 200 &&
+                s.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_.-".contains(&b)))
+                .ok_or_else(|| format!("{}: resolved path is not a valid module option", p.name))?;
+            if !root_dir_chain(&real) {
                 return Err(format!("{}: {v} must be an existing directory that only root controls (root-owned, \
                                     not writable by other users unless sticky, like /var/tmp)", p.name));
             }
-            Ok(v.into())
+            Ok(canonical.into())
         }
         Kind::Dwords => {
             let ok = !v.is_empty() && v.len() <= 512 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"_=;,".contains(&b))
@@ -144,8 +147,7 @@ pub fn validate(p: &Param, v: &str) -> Result<String, String> {
 /// rename or replace entries in.
 fn root_dir_chain(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let Ok(real) = std::fs::canonicalize(dir) else { return false };
-    real.ancestors().all(|d| std::fs::metadata(d).is_ok_and(|m| {
+    dir.ancestors().all(|d| std::fs::symlink_metadata(d).is_ok_and(|m| {
         m.is_dir() && m.uid() == 0
             && (m.mode() & 0o020 == 0 || m.gid() == 0)
             && (m.mode() & 0o002 == 0 || m.mode() & 0o1000 != 0)
@@ -169,38 +171,78 @@ fn running(p: &Param) -> Option<String> {
 }
 
 /// modprobe.d files in load order (a same-named file in an earlier directory masks the later one).
-fn conf_files() -> Vec<PathBuf> {
+fn conf_files(dirs: &[&str]) -> Vec<PathBuf> {
     let mut by_name: std::collections::BTreeMap<String, PathBuf> = std::collections::BTreeMap::new();
-    for d in DIRS.iter().rev() {
+    for d in dirs.iter().rev() {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            if n.ends_with(".conf") && e.path().is_file() { by_name.insert(n, e.path()); }
+            if !n.starts_with('.') && n.ends_with(".conf")
+                && std::fs::metadata(e.path()).is_ok_and(|m| !m.is_dir()) {
+                by_name.insert(n, e.path());
+            }
         }
     }
     by_name.into_values().collect()
 }
 
-/// (source, module, name, value) for every nvidia option set anywhere, in effect order.
-fn configured() -> Vec<(String, String, String, String)> {
-    let mut out = Vec::new();
-    let mut push = |src: &str, module: &str, kv: &str| {
-        let module = module.replace('-', "_");
-        if module != "nvidia" && module != "nvidia_drm" { return; }
-        if let Some((k, v)) = kv.split_once('=') { out.push((src.to_owned(), module, k.to_owned(), v.trim_matches('"').to_owned())); }
-    };
-    for f in conf_files() {
-        let Ok(s) = std::fs::read_to_string(&f) else { continue };
-        for l in s.lines() {
-            let l = l.split('#').next().unwrap_or("").trim();
-            let mut w = l.split_whitespace();
-            if w.next() != Some("options") { continue; }
-            let Some(m) = w.next() else { continue };
-            for kv in w { push(&f.display().to_string(), m, kv); }
+/// Split module arguments at whitespace outside double quotes, as the kernel does.
+fn option_words(text: &str) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    text.split(move |c: char| {
+        if c == '"' { quoted = !quoted; }
+        !quoted && c.is_ascii_whitespace()
+    }).filter(|word| !word.is_empty())
+}
+
+fn module_name(module: &str) -> Option<&'static str> {
+    match module {
+        "nvidia" => Some("nvidia"),
+        "nvidia-drm" | "nvidia_drm" => Some("nvidia_drm"),
+        _ => None,
+    }
+}
+
+fn option_assignment(word: &str) -> Option<(&str, &str)> {
+    let (key, value) = word.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(word).split_once('=')?;
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    Some((key, value.trim_matches('"')))
+}
+
+fn modprobe_options(text: &str) -> Vec<(&'static str, String, String)> {
+    let joined = text.replace("\\\r\n", "").replace("\\\n", "");
+    let mut options = Vec::new();
+    for line in joined.lines() {
+        let mut words = option_words(line);
+        if words.next() != Some("options") { continue; }
+        let Some(module) = words.next().and_then(module_name) else { continue };
+        for word in words.take_while(|word| !word.starts_with('#')) {
+            if let Some((name, value)) = option_assignment(word) {
+                options.push((module, name.into(), value.into()));
+            }
         }
     }
-    if let Ok(c) = std::fs::read_to_string("/proc/cmdline") {
-        for t in c.split_whitespace() {
-            if let Some((m, kv)) = t.split_once('.') { push("kernel command line", m, kv); }
+    options
+}
+
+/// (source, module, name, value) for NVIDIA options in modprobe's file order.
+fn configured() -> Vec<(String, &'static str, String, String)> {
+    let mut out = Vec::new();
+    for f in conf_files(DIRS) {
+        // A symlink to /dev/null can mask a vendor file without supplying options.
+        if !f.is_file() { continue; }
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        let source = f.to_string_lossy();
+        out.extend(modprobe_options(&text).into_iter()
+            .map(|(module, name, value)| (source.to_string(), module, name, value)));
+    }
+    if let Ok(cmdline) = std::fs::read_to_string("/proc/cmdline") {
+        for word in option_words(&cmdline) {
+            let Some((module, arg)) = word.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(word).split_once('.') else { continue };
+            if let (Some(module), Some((name, value))) = (module_name(module), option_assignment(arg)) {
+                out.push(("kernel command line".into(), module, name.into(), value.into()));
+            }
         }
     }
     out
@@ -246,7 +288,7 @@ fn validate_dynamic(p: &Discovered, raw: &str) -> Result<String, String> {
     let err = || format!("{}: unsupported type or out-of-range value ({})", p.name, p.ty);
     if p.ty == "bool" { return match raw { "0" | "N" | "n" => Ok("0".into()), "1" | "Y" | "y" => Ok("1".into()), _ => Err(err()) }; }
     if raw.len() > 24 { return Err(err()); }
-    let n = if let Some(h) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) { i128::from_str_radix(h, 16).ok() } else { raw.parse::<i128>().ok() }.ok_or_else(|| err())?;
+    let n = if let Some(h) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) { i128::from_str_radix(h, 16).ok() } else { raw.parse::<i128>().ok() }.ok_or_else(err)?;
     let (lo, hi) = match p.ty.as_str() {
         "int" => (i32::MIN as i128, i32::MAX as i128), "uint" => (0, u32::MAX as i128),
         "short" => (i16::MIN as i128, i16::MAX as i128), "ushort" => (0, u16::MAX as i128),
@@ -269,7 +311,7 @@ pub fn describe() -> Value {
     let conf = configured();
     let catalog = discover();
     let loaded = Path::new("/proc/driver/nvidia/params").is_file();
-    let params: Vec<Value> = catalog.iter().map(|p| {
+    let mut params: Vec<Value> = catalog.iter().map(|p| {
         let srcs: Vec<Value> = conf.iter().filter(|c| c.1 == p.module && c.2 == p.name)
             .map(|c| json!({"source": c.0, "value": c.3})).collect();
         let managed = conf.iter().rfind(|c| c.0 == MANAGED_FILE && c.1 == p.module && c.2 == p.name).map(|c| c.3.clone());
@@ -286,10 +328,50 @@ pub fn describe() -> Value {
         json!({"module": p.module, "name": p.name, "kind": kind, "options": extra, "desc": description,
                "discovered_type": p.ty, "reviewed": known.is_some(), "running": running_dynamic(p), "sources": srcs, "managed": managed, "next_boot": next})
     }).collect();
+    let mut extra = std::collections::BTreeMap::<_, Vec<Value>>::new();
+    for (source, module, name, value) in &conf {
+        if (*module == "nvidia" && !name.starts_with("NVreg_"))
+            || catalog.iter().any(|p| p.module == *module && p.name == *name) { continue; }
+        extra.entry((*module, name)).or_default().push(json!({"source":source,"value":value}));
+    }
+    for ((module, name), sources) in extra {
+        let managed = sources.iter().rfind(|s| s["source"] == MANAGED_FILE).map(|s| &s["value"]);
+        let next = sources.last().map(|s| &s["value"]);
+        params.push(json!({"module":module,"name":name,"kind":"readonly","sources":sources,
+                           "managed":managed,"next_boot":next}));
+    }
     let unavailable: Vec<Value> = conf.iter().filter(|c| c.0 == MANAGED_FILE && (unique(&catalog, &c.2).is_none() || !catalog.iter().any(|p| p.module == c.1 && p.name == c.2)))
         .map(|c| json!({"module":c.1,"name":c.2,"value":c.3})).collect();
-    json!({"ok": !catalog.is_empty(), "error": if catalog.is_empty() { "modinfo could not discover NVIDIA module parameters" } else { "" },
+    json!({"ok": !params.is_empty(), "can_write": !catalog.is_empty(), "error": if catalog.is_empty() { "modinfo could not discover NVIDIA module parameters" } else { "" },
            "loaded": loaded, "file": MANAGED_FILE, "params": params, "unavailable_saved":unavailable})
+}
+
+fn owned_options() -> Map<String, Value> {
+    configured().into_iter().filter(|(source, _, _, _)| source == MANAGED_FILE)
+        .map(|(_, _, key, value)| (key, json!(value))).collect()
+}
+
+/// Writes only the options the user changed in the Driver options dialog. `changes` maps an option
+/// name to {"from": the value the dialog read from nvcurve's file, "to": the new value}
+/// ("" = not set). Every other option in nvcurve's file is kept. Nothing is written when a
+/// `from` no longer matches the file (it changed after the dialog read it).
+pub fn set_changes(changes: &Map<String, Value>) -> Result<usize, String> {
+    set(&merge_changes(owned_options(), changes)?)
+}
+
+fn merge_changes(mut saved: Map<String, Value>, changes: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    if changes.is_empty() { return Err("no changed option; file unchanged".into()); }
+    for (key, change) in changes {
+        let (Some(from), Some(to)) = (change["from"].as_str(), change["to"].as_str()) else {
+            return Err(format!("{key}: expected the old and the new value; file unchanged"));
+        };
+        if saved.get(key).and_then(Value::as_str).unwrap_or("") != from {
+            return Err(format!("{key}: nvcurve's file changed after it was read; file unchanged. Refresh before applying."));
+        }
+        let to = to.trim();
+        if to.is_empty() { saved.remove(key); } else { saved.insert(key.clone(), json!(to)); }
+    }
+    Ok(saved)
 }
 
 /// Rewrites nvcurve's file from `values` (name -> value; null or absent = not set).
@@ -335,38 +417,28 @@ pub fn set(values: &Map<String, Value>) -> Result<usize, String> {
 /// Everything else in the text — other modules, unknown or invalid options, `install` / `alias` /
 /// `blacklist` lines — is dropped. A later occurrence of an option replaces the earlier one.
 pub fn parse_saved(text: &str) -> Map<String, Value> {
+    parse_saved_with_catalog(text, &[])
+}
+
+fn parse_saved_with_catalog(text: &str, catalog: &[Discovered]) -> Map<String, Value> {
     let mut out = Map::new();
-    for l in text.lines() {
-        let l = l.split('#').next().unwrap_or("").trim();
-        let mut w = l.split_whitespace();
-        if w.next() != Some("options") { continue; }
-        let Some(module) = w.next().map(|m| m.replace('-', "_")) else { continue };
-        for kv in w {
-            let Some((k, v)) = kv.split_once('=') else { continue };
-            let Some(p) = find(k).filter(|p| p.module == module) else { continue };
-            if let Ok(v) = validate(p, v.trim_matches('"')) { out.insert(k.to_owned(), json!(v)); }
-        }
+    for (module, key, raw) in modprobe_options(text) {
+        let value = if let Some(p) = find(&key).filter(|p| p.module == module) {
+            validate(p, &raw)
+        } else if let Some(p) = unique(catalog, &key).filter(|p| p.module == module) {
+            validate_dynamic(p, &raw)
+        } else {
+            continue;
+        };
+        if let Ok(value) = value { out.insert(key, json!(value)); }
     }
     out
 }
 
-/// Restore from a backup: rebuilds nvcurve's file from the options of `text` that pass validation.
+/// Rebuilds nvcurve's file from the options of a saved copy that pass validation.
 /// Returns how many were written; with none, the current file is left as it is.
 pub fn restore_from(text: &str) -> Result<usize, String> {
-    let mut values = parse_saved(text);
-    let catalog = discover();
-    for line in text.lines() {
-        let mut tokens = line.split('#').next().unwrap_or("").split_whitespace();
-        if tokens.next()!=Some("options") { continue; }
-        let Some(module)=tokens.next().map(|s|s.replace('-',"_")) else {continue};
-        for kv in tokens {
-            let Some((key,value))=kv.split_once('=') else {continue};
-            if find(key).is_some() {continue;}
-            if let Some(p)=unique(&catalog,key).filter(|p|p.module==module) {
-                if let Ok(v)=validate_dynamic(p,value) { values.insert(key.to_owned(),json!(v)); }
-            }
-        }
-    }
+    let values = parse_saved_with_catalog(text, &discover());
     if values.is_empty() { return Ok(0); }
     set(&values)
 }
@@ -374,6 +446,40 @@ pub fn restore_from(text: &str) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reads_continued_nvidia_options_and_quoted_arguments() {
+        let text = "options nvidia NVreg_EnableMSI=1 \\\n\tNVreg_TemporaryFilePath=\"/var/tmp/NVIDIA cache\"\n\
+                    options nvidia-drm modeset=1 # explanation\n\
+                    install nvidia command NVreg_EnableMSI=0\noptions loop NVreg_EnableMSI=0";
+        assert_eq!(modprobe_options(text), vec![
+            ("nvidia", "NVreg_EnableMSI".into(), "1".into()),
+            ("nvidia", "NVreg_TemporaryFilePath".into(), "/var/tmp/NVIDIA cache".into()),
+            ("nvidia_drm", "modeset".into(), "1".into()),
+        ]);
+    }
+
+    #[test]
+    fn conf_files_follow_order_and_unmask_vendor_files_after_removal() {
+        let fixture = std::env::temp_dir().join(format!("nvcurve-nvreg-{}", std::process::id()));
+        let local = fixture.join("etc");
+        let vendor = fixture.join("vendor");
+        std::fs::create_dir(&fixture).unwrap();
+        std::fs::create_dir(&local).unwrap();
+        std::fs::create_dir(&vendor).unwrap();
+        let vendor_conf = vendor.join("10-nvidia.conf");
+        let mask = local.join("10-nvidia.conf");
+        let managed = local.join("zz-nvcurve-nvidia.conf");
+        std::fs::write(&vendor_conf, "").unwrap();
+        std::fs::write(&managed, "").unwrap();
+        std::fs::write(local.join(".hidden.conf"), "").unwrap();
+        std::os::unix::fs::symlink("/dev/null", &mask).unwrap();
+        let dirs = [local.to_str().unwrap(), vendor.to_str().unwrap()];
+        assert_eq!(conf_files(&dirs), vec![mask.clone(), managed.clone()]);
+        std::fs::remove_file(mask).unwrap();
+        assert_eq!(conf_files(&dirs), vec![vendor_conf, managed]);
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
     #[test]
     fn discovered_types_and_injection() {
         let catalog = parse_modinfo("nvidia", "NVreg_Test:example: description (uint)\nNVreg_Text:(charp)\nnot valid:(int)\nNVreg_Ambiguous:one (int)\nNVreg_Ambiguous:two (uint)\nFlag:(bool)");
@@ -386,6 +492,15 @@ mod tests {
         assert_eq!(validate_dynamic(unique(&catalog,"Flag").unwrap(),"Y").unwrap(),"1");
     }
     #[test]
+    fn restore_reads_continuations_and_quoted_dynamic_values() {
+        let catalog = parse_modinfo("nvidia", "NVreg_Test:(uint)");
+        let options = "options nvidia NVreg_EnableMSI=Y \\\n NVreg_Test=\"0x2\"";
+        let parsed = parse_saved_with_catalog(options, &catalog);
+        assert_eq!(parsed["NVreg_Test"], "2");
+        assert_eq!(parsed["NVreg_EnableMSI"], "1");
+    }
+
+    #[test]
     fn validation() {
         let d = find("NVreg_DynamicPowerManagement").unwrap();
         assert_eq!(validate(d, "2").unwrap(), "0x02");
@@ -396,6 +511,24 @@ mod tests {
         assert!(validate(find("NVreg_TemporaryFilePath").unwrap(), "/var/../etc").is_err());
         assert_eq!(validate(find("modeset").unwrap(), "Y").unwrap(), "1");
     }
+    #[test]
+    fn changes_touch_only_the_named_options() {
+        let saved: Map<String, Value> = serde_json::from_str(r#"{"NVreg_EnableMSI":"1","modeset":"1","NVreg_Test":"7"}"#).unwrap();
+        let changes: Map<String, Value> = serde_json::from_str(
+            r#"{"NVreg_EnableMSI":{"from":"1","to":""},"NVreg_EnableResizableBar":{"from":"","to":" 1 "}}"#).unwrap();
+        let merged = merge_changes(saved.clone(), &changes).unwrap();
+        assert_eq!(merged, serde_json::from_str::<Map<String, Value>>(
+            r#"{"modeset":"1","NVreg_Test":"7","NVreg_EnableResizableBar":"1"}"#).unwrap());
+        // The file changed after the dialog read it: nothing is merged.
+        let stale: Map<String, Value> = serde_json::from_str(r#"{"modeset":{"from":"0","to":"1"}}"#).unwrap();
+        assert!(merge_changes(saved.clone(), &stale).unwrap_err().contains("changed after it was read"));
+        let added_elsewhere: Map<String, Value> = serde_json::from_str(r#"{"NVreg_Other":{"from":"","to":"1"},"NVreg_Test":{"from":"","to":"1"}}"#).unwrap();
+        assert!(merge_changes(saved.clone(), &added_elsewhere).is_err());
+        for bad in [r#"{}"#, r#"{"modeset":"0"}"#, r#"{"modeset":{"to":"0"}}"#, r#"{"modeset":{"from":"1","to":0}}"#] {
+            assert!(merge_changes(saved.clone(), &serde_json::from_str(bad).unwrap()).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn saved_file_is_reduced_to_managed_options() {
         let m = parse_saved("# x\noptions nvidia NVreg_DynamicPowerManagement=0x02 NVreg_Bogus=1 NVreg_EnableMSI=7\n\

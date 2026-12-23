@@ -1,6 +1,10 @@
+#include "operationevents.h"
+#include "glyphs.h"
 #include "gpustressbox.h"
 
+#include "curvevalues.h"
 #include "privileged.h"
+#include "testcard.h"
 #include "theme.h"
 
 #include <QComboBox>
@@ -17,10 +21,14 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <cerrno>
 #include <climits>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace {
 
+constexpr int SETTLE_MS = 3000;     // the kernel logs an Xid after the process it killed is gone: wait for it
 constexpr int STUCK_GRACE_S = 120;  // the tool ends itself; one still running this long after is killed
 
 // tr()'s plural count is an int; a broken VRAM run can have more wrong words than that.
@@ -28,13 +36,14 @@ int plural(qint64 n) { return int(qMin<qint64>(n, INT_MAX)); }
 
 } // namespace
 
-GpuStressBox::GpuStressBox(std::function<bool()> canStart, std::function<QString(const QString &)> curveFor, QWidget *parent)
+GpuStressBox::GpuStressBox(std::function<bool()> canStart, std::function<QJsonObject(const QString &)> curveFor, QWidget *parent)
     : QWidget(parent), canStart_(std::move(canStart)), curveFor_(std::move(curveFor)) {
     // A titled frame of its own: each test is a separate run, not part of the one above.
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     auto *frame = new QGroupBox(tr("GPU Test"));
-    frame->setObjectName(QStringLiteral("box_green"));
+    glyphs::title(frame, "gpu");
+    frame->setObjectName(QStringLiteral("box_grey"));
     outer->addWidget(frame);
     auto *root = new QVBoxLayout(frame);
 
@@ -48,21 +57,29 @@ GpuStressBox::GpuStressBox(std::function<bool()> canStart, std::function<QString
     }
 
     auto *intro = new QLabel(QStringLiteral("<span style='color:%1'>%2</span>").arg(theme::MUTED,
-        tr("Loads the GPU with Vulkan compute work whose correct result is known and counts every wrong result. Run the VRAM test after changing a memory "
+        tr("Loads the GPU with Vulkan compute work whose correct result is known and counts every wrong result, "
+           "and watches for GPU errors in the kernel log meanwhile. Run the VRAM test after changing a memory "
            "clock offset and the Core test after changing a core curve (undervolt / overclock). The screen may "
-           "stutter while it runs. Results include the selected device and the last curve read-back when available.")
+           "stutter while it runs. A pass is evidence, not proof. Each result is kept with the GPU curve in effect.")
             .toHtmlEscaped()));
     intro->setWordWrap(true);
     root->addWidget(intro);
+    testcard::head(root, QStringLiteral("dgpu"), intro,
+                             tr("VRAM: after a memory clock change. Core: after a curve change. The screen may stutter."));
     klogNote_ = new QLabel(QStringLiteral("<span style='color:%1'>%2</span>").arg(theme::MUTED,
-        tr("The verdict uses Vulkan test results. Review the kernel log for driver errors.").toHtmlEscaped()));
+        tr("The kernel log is not readable without a password here, so GPU errors are not counted during the test; "
+           "only the test's own results are.").toHtmlEscaped()));
     klogNote_->setWordWrap(true);
+    klogNote_->hide();
     root->addWidget(klogNote_);
 
     auto *row = new QHBoxLayout;
     row->addWidget(new QLabel(tr("GPU")));
     device_ = new QComboBox;
     row->addWidget(device_, 1);
+    device_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    device_->setMinimumContentsLength(12);
+    row->addWidget(new QLabel(tr("Test")));
     mode_ = new QComboBox;
     mode_->addItem(tr("VRAM"), static_cast<int>(gpustress::Mode::Vram));
     mode_->addItem(tr("Core"), static_cast<int>(gpustress::Mode::Core));
@@ -83,6 +100,7 @@ GpuStressBox::GpuStressBox(std::function<bool()> canStart, std::function<QString
     run_ = new QPushButton(tr("Start"));
     run_->setEnabled(false);  // until a GPU is listed
     connect(run_, &QPushButton::clicked, this, [this] {
+        if (devices_.isEmpty()) { Q_EMIT probeRequested(); return; }  // "Find GPUs"
         if (!proc_) { start(); return; }
         cancelled_ = true;
         proc_->terminate();  // the tool stops at its next submission and prints "stopped"
@@ -106,11 +124,19 @@ GpuStressBox::GpuStressBox(std::function<bool()> canStart, std::function<QString
     results_->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
     results_->setMaximumHeight(160);
     root->addWidget(results_);
+    testcard::form(root, row, status_);
 
     ticker_ = new QTimer(this);  // only while a test runs
     ticker_->setInterval(1000);
     connect(ticker_, &QTimer::timeout, this, &GpuStressBox::tick);
     fill();
+}
+
+// Child processes outlive the widgets their slots use: ~QProcess waits for a running
+// process and emits finished() into them. Cut the slots first, as CoolingPage does.
+GpuStressBox::~GpuStressBox() {
+    for (auto *p : findChildren<QProcess *>(Qt::FindDirectChildrenOnly)) { p->disconnect(this); p->kill(); p->waitForFinished(2000); }
+    if (kmsg_ >= 0) ::close(kmsg_);
 }
 
 void GpuStressBox::note(const QString &text, const char *color) {
@@ -125,7 +151,7 @@ void GpuStressBox::setIdle(bool idle) {
     minutes_->setEnabled(idle);
 }
 
-void GpuStressBox::refresh(bool blocked) {
+void GpuStressBox::refresh(bool blocked, bool asleep) {
     if (!run_ || proc_) return;  // no tool, or a test is running
     if (blocked) {
         blocked_ = true;
@@ -135,11 +161,18 @@ void GpuStressBox::refresh(bool blocked) {
         return;
     }
     if (blocked_) { blocked_ = false; status_->setVisible(false); run_->setEnabled(!devices_.isEmpty()); }
+    if (asleep && devices_.isEmpty() && !listProc_) {
+        note(tr("The GPU is asleep. Listing the GPUs wakes it."), theme::MUTED);
+        run_->setText(tr("Find GPUs"));
+        run_->setEnabled(true);
+        return;
+    }
     // Listing initialises the Vulkan drivers, so it happens when the page is shown, never at start-up.
     if (devices_.isEmpty() && !listProc_) loadDevices();
 }
 
 void GpuStressBox::loadDevices() {
+    run_->setEnabled(false);
     listProc_ = new QProcess(this);
     listProc_->setStandardErrorFile(QProcess::nullDevice());
     auto done = [this] {
@@ -162,6 +195,7 @@ void GpuStressBox::showDevices() {
     for (const gpustress::Device &d : std::as_const(devices_))
         device_->addItem(QStringLiteral("%1 (%2)").arg(d.name, d.pci), d.pci);
     device_->setCurrentIndex(gpustress::preselect(devices_));
+    run_->setText(tr("Start"));
     run_->setEnabled(!devices_.isEmpty() && !proc_);
     if (devices_.isEmpty())
         note(tr("No NVIDIA Vulkan GPU found. Check the NVIDIA driver’s Vulkan support."), theme::WARN);
@@ -186,18 +220,20 @@ void GpuStressBox::launch(const gpustress::Plan &p, gpustress::Mode m, int secon
     seconds_ = seconds;
     pci_ = device_->currentData().toString();
     deviceName_ = device_->currentText();
-    curve_ = curveFor_(pci_);
+    curveRecord_ = curveFor_(pci_);  // what the result is about: the curve in effect at the start
     run_state_ = {};
     partial_.clear();
     cancelled_ = false;
+    faults_ = 0;
+    openKernelLog();
     proc_ = new QProcess(this);
+    operations::notifyChanged();
     proc_->setStandardErrorFile(QProcess::nullDevice());  // diagnostics only; the verdict is on stdout
     connect(proc_, &QProcess::readyReadStandardOutput, this, &GpuStressBox::readOutput);
     connect(proc_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus st) { finished(code, st == QProcess::CrashExit); });
     connect(proc_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart) finished(-1, true);
     });
-    Q_EMIT runningChanged(true);
     elapsed_.start();
     ticker_->start();
     run_->setText(tr("Stop"));
@@ -210,10 +246,12 @@ void GpuStressBox::tick() {
     if (!proc_) return;
     const qint64 s = elapsed_.elapsed() / 1000;
     if (s >= seconds_ + STUCK_GRACE_S) proc_->kill();  // recorded as not finished
+    faults_ += kernelFaults();
     const QString what = runMode_ == gpustress::Mode::Vram ? tr("VRAM") : tr("Core");
     QString text = tr("%1 test on %2: %3 of %4 min, %n pass(es)", nullptr, plural(run_state_.passes))
                        .arg(what, deviceName_).arg(s / 60).arg(seconds_ / 60);
     text += QStringLiteral(" · ") + tr("%n error(s)", nullptr, plural(run_state_.errors));
+    if (faults_ > 0) text += QStringLiteral(" · ") + tr("%n GPU error(s) in the kernel log", nullptr, faults_);
     status_->setVisible(true);
     status_->setText(text);
 }
@@ -228,25 +266,55 @@ void GpuStressBox::readOutput() {
     if (partial_.size() > 64 * 1024) partial_.clear();  // never a line that long
 }
 
+// /dev/kmsg from this moment on. Many distributions let every user read it; where they do not, the note says so.
+void GpuStressBox::openKernelLog() {
+    if (kmsg_ >= 0) ::close(kmsg_);
+    kmsg_ = ::open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (kmsg_ >= 0 && ::lseek(kmsg_, 0, SEEK_END) < 0) { ::close(kmsg_); kmsg_ = -1; }
+    klogNote_->setVisible(kmsg_ < 0);
+}
+
+int GpuStressBox::kernelFaults() {
+    if (kmsg_ < 0) return 0;
+    int n = 0;
+    char record[8192];  // one read() returns one record
+    for (;;) {
+        const ssize_t got = ::read(kmsg_, record, sizeof record);
+        if (got > 0) n += gpustress::countFaults(QByteArray(record, got), pci_);
+        else if (got == 0 || (errno != EPIPE && errno != EINTR)) return n;  // EPIPE: older records were overwritten
+    }
+}
+
 void GpuStressBox::finished(int exitCode, bool crashed) {
-    if (!proc_) return;
+    if (!proc_ || settling_) return;
+    settling_ = true;
+    run_->setEnabled(false);
     ticker_->stop();
     readOutput();
     if (!partial_.isEmpty()) gpustress::feed(run_state_, QString::fromUtf8(partial_));
     const qint64 seconds = elapsed_.elapsed() / 1000;
-    const gpustress::Verdict v = gpustress::verdict(run_state_, exitCode, crashed, cancelled_, 0);
+    QTimer::singleShot(SETTLE_MS, this, [this, exitCode, crashed, seconds] { conclude(exitCode, crashed, seconds); });
+}
+
+void GpuStressBox::conclude(int exitCode, bool crashed, qint64 seconds) {
+    settling_ = false;
+    faults_ += kernelFaults();
+    const gpustress::Verdict v = gpustress::verdict(run_state_, exitCode, crashed, cancelled_, faults_);
     QJsonObject result{
         {QStringLiteral("t"), QDateTime::currentSecsSinceEpoch()}, {QStringLiteral("mode"), gpustress::modeName(runMode_)},
         {QStringLiteral("pci"), pci_}, {QStringLiteral("device"), deviceName_},
         {QStringLiteral("mib"), run_state_.bytes / (1024 * 1024)}, {QStringLiteral("seconds"), seconds},
         {QStringLiteral("passes"), run_state_.passes}, {QStringLiteral("errors"), run_state_.errors},
-        {QStringLiteral("verdict"), gpustress::verdictName(v)},
-        {QStringLiteral("curve"), curve_}};
-    result[QStringLiteral("kernel_log")] = false;
+        {QStringLiteral("faults"), faults_}, {QStringLiteral("verdict"), gpustress::verdictName(v)},
+        {QStringLiteral("curve"), curveRecord_.value(QStringLiteral("state"))}};
+    // The fingerprint of what was written: a profile saved again under the same name with other offsets differs.
+    if (curveRecord_.contains(QStringLiteral("fp"))) result[QStringLiteral("curve_fp")] = curveRecord_.value(QStringLiteral("fp"));
+    if (curveRecord_.contains(QStringLiteral("values"))) result[QStringLiteral("curve_values")] = curveRecord_.value(QStringLiteral("values"));
+    if (kmsg_ < 0) result[QStringLiteral("kernel_log")] = false;  // a pass without kernel events is weaker evidence
     const bool saved = gpustress::append(result);
     proc_->deleteLater();
     proc_ = nullptr;
-    Q_EMIT runningChanged(false);
+    operations::notifyChanged();
     run_->setText(tr("Start"));
     setIdle(true);
     run_->setEnabled(!devices_.isEmpty() && !blocked_);
@@ -258,13 +326,14 @@ void GpuStressBox::finished(int exitCode, bool crashed) {
     else if (v == gpustress::Verdict::Fail)
         text = QStringLiteral("<span style='color:%1'>%2</span>").arg(theme::DANGER,
             (run_state_.deviceLost
-                 ? tr("The Vulkan device was lost during the test.")
-                 : run_state_.msg.isEmpty() ? tr("The GPU test returned %1 wrong result(s).").arg(run_state_.errors)
-                                            : run_state_.msg).toHtmlEscaped());
+                 ? tr("The GPU was lost during the test. The curve or offset in effect is not stable.")
+                 : tr("GPU errors: %1 wrong result(s) from the test, %2 GPU error(s) in the kernel log. The curve or offset in effect is not stable.")
+                       .arg(run_state_.errors).arg(faults_)).toHtmlEscaped());
     else {
         text = tr("Not finished: the test was stopped or ended early (exit code %1).").arg(exitCode).toHtmlEscaped();
         if (!run_state_.msg.isEmpty()) text += QStringLiteral("<br>") + run_state_.msg.toHtmlEscaped();
     }
+    if (v == gpustress::Verdict::Fail && !run_state_.msg.isEmpty()) text += QStringLiteral("<br>") + run_state_.msg.toHtmlEscaped();
     if (!saved) text += QStringLiteral("<br>") + tr("The result could not be saved to %1.").arg(gpustress::stateFile()).toHtmlEscaped();
     status_->setVisible(true);
     status_->setText(text);
@@ -287,7 +356,8 @@ void GpuStressBox::fill() {
             vram ? tr("VRAM") : tr("Core"), o.value(QStringLiteral("device")).toString(),
             vram ? tr("%1 MiB").arg(o.value(QStringLiteral("mib")).toInteger()) : QStringLiteral("-"),
             tr("%n min", nullptr, int(o.value(QStringLiteral("seconds")).toInteger() / 60)),
-            QString::number(o.value(QStringLiteral("passes")).toInteger()), errors, shown, o.value(QStringLiteral("curve")).toString()});
+            QString::number(o.value(QStringLiteral("passes")).toInteger()), errors, shown,
+            curvevalues::label(o.value(QStringLiteral("curve")).toString(), o.value(QStringLiteral("curve_fp")).toString())});
         const char *color = v == QLatin1String("pass") ? theme::OK : v == QLatin1String("fail") ? theme::DANGER : theme::MUTED;
         it->setForeground(7, QColor(QLatin1String(color)));
         results_->addTopLevelItem(it);

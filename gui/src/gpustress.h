@@ -1,5 +1,5 @@
 #pragma once
-// Health → Curve stability → GPU test: the logic behind GpuStressBox, kept free of widgets so it can be
+// GPU Test: the logic behind GpuStressBox, kept free of widgets so it can be
 // tested (tests/gpustress_test.cpp).
 //
 // `nvcurve-gpustress` (crates/nvcurve-gpustress, specification docs/GPUSTRESS.md) runs as the user:
@@ -7,7 +7,7 @@
 // change), `core` runs dependent arithmetic and compares every run with a reference run of the same work
 // (use it after a core curve change). It prints one JSON object per line: start, progress, error, end.
 // Results go to $XDG_STATE_HOME/nvcurve-gui/gpustress.json, newest last, at most KEEP entries, each with the
-// GPU curve state in effect when the run started (CurvePage::currentState).
+// GPU curve state in effect when the run started (curvestate.h).
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
@@ -56,9 +56,11 @@ void feed(Run &r, const QString &line);
 /// A kernel event of this session that counts against a running test: an NVIDIA Xid (45 and 154 are
 /// follow-ups of another Xid, as everywhere else) or an AMD GPU hang / reset.
 bool isGpuFault(const QString &kind, int code);
+/// The Xids of GPU `pci` ("0000:01:00.0") in new kernel log records that count against the test.
+int countFaults(const QByteArray &kmsg, const QString &pci);
 
 /// `cancelled`: the user stopped it. `crashed`: the process did not exit normally (or was killed after the
-/// deadline). `gpuFaults`: isGpuFault events the Monitor saw during the run.
+/// deadline). `gpuFaults`: isGpuFault events in the kernel log during the run.
 Verdict verdict(const Run &r, int exitCode, bool crashed, bool cancelled, int gpuFaults);
 QString verdictName(Verdict v);
 

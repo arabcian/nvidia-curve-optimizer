@@ -1,9 +1,9 @@
 #pragma once
-#include "vfcoverage.h"
-// NVIDIA Curve Optimizer tab — port of nvcurve_gui.py (embedded mode).
+// NVIDIA Curve Optimizer tab.
 // Reads/applies the V/F curve, memory offset and VRAM lock through
 // nvcurve-root-helper; live stats via NVML (dlopen, only while visible).
 #include <QHash>
+#include <QElapsedTimer>
 #include <QList>
 #include <QJsonObject>
 #include <QPointF>
@@ -13,31 +13,42 @@
 #include <algorithm>
 #include <climits>
 #include <functional>
+#include <optional>
 
 class QComboBox;
+class QProcess;
 class QLabel;
 class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
 class QTimer;
 class VfCurveWidget;
-class Nvml;
-class NvApiTemps;
+class QThread;
+class NvidiaStatusWorker;
+struct NvidiaStatusSample;
 
 class TrialBar;
+/// Helper reply of a reset: was the VRAM clock lock verifiably released (or absent)?
+bool nvidiaLockReleased(const QJsonObject &reply);
+
 class NvidiaTab : public QWidget {
     Q_OBJECT
+    friend struct NvidiaTabTestAccess;  // gui/tests/gpucurve_test.cpp
 public:
     explicit NvidiaTab(QWidget *parent = nullptr);
     /// An NVIDIA display-class PCI device exists (the tab is only created then).
     static bool present();
+    /// An NVIDIA GPU is runtime-suspended: listing the GPUs would wake it.
+    static bool asleep();
     ~NvidiaTab() override;
 
     QStringList profileNames() const;
     QString defaultProfileName() const;
     bool busy() const { return busy_; }
+    bool trialActive() const;
     bool operationActive() const;
-    QString testCurve(const QString &pci) const;
+    /// The recorded curve of the GPU at `pci` (curvestate::record); empty when that card is not known.
+    QJsonObject curveRecord(const QString &pci) const;
     /// Tray quick-apply: apply a saved profile by name (no JSON rewrite).
     void applyNamedProfile(const QString &name);
     void resetCurve();
@@ -96,10 +107,14 @@ private:
     void readCurve();
     void applyOffsets();
     QJsonObject draftProfileData() const;
+    QJsonValue sentComp() const;
     void validateDraft();
     void vramLock();
     void vramUnlock();
     void saveProfileAs();
+    QJsonObject nvcurveConfig() const;
+    bool offsetsWithinLimit();
+    void showProfileCap(const QJsonObject &profile);
     void refreshProfiles();
     void onProfileSelected();
     void applyProfileToUi(const QJsonObject &data, const QString &name);
@@ -107,23 +122,38 @@ private:
     void deleteProfile();
     void pollStats();
     void syncPowerMizer();
+    void applyStats(quint64 generation, const NvidiaStatusSample &sample);
+    void finishVoltage(quint64 generation, quint64 token, unsigned clock);
     void startSensorStream();
     void stopSensorStream();
 
     // GPU selection (multi-GPU): NVAPI index as `nvcurve gpus` lists it; every helper
     // op carries it as `gpu_index`. NVML stats follow the same card by PCI bus id.
     void loadGpus();
+    void takeGpus(const QJsonArray &gpus);
     void selectGpu(int comboIndex);
-    void openGpuReaders();
+    void takeGpu(const QJsonObject &gpu);
+    void dropReadings();
     QComboBox *gpuSelect_ = nullptr;
     int gpuIndex_ = 0, gpuCount_ = 0;
-    QString gpuPci_, gpuUuid_;
+    QString gpuPci_, selectedUuid_;
 
     VfCurveWidget *vf_;
-    QPushButton *observeButton_ = nullptr;
-    QTimer *observeTimer_ = nullptr;
-    vfcoverage::Coverage observed_;
-    void sampleObserved();
+    QPushButton *liveButton_ = nullptr;
+    QLabel *liveLabel_ = nullptr;
+    void updateClock(bool probe = true);
+    void readVoltage();
+    void probeClock();
+    void planUndervolt();
+    QProcess *voltageJob_ = nullptr, *clockJob_ = nullptr;
+    int voltageFailures_ = 0;
+    // Fixed, root-owned locations as in the helpers; Gentoo installs nvidia-smi in /opt/bin.
+    QStringList voltageTools_{QStringLiteral("/usr/bin/nvidia-smi"), QStringLiteral("/bin/nvidia-smi"),
+                              QStringLiteral("/opt/bin/nvidia-smi")};
+    QString voltageTool() const;
+    QLabel *usage_, *state_, *probeResult_;
+    QPushButton *probeBtn_;
+    void stopLive();
     QLabel *temp_, *power_, *clock_, *memClock_, *hotspot_, *vram_, *throttle_;
     QComboBox *powerMizer_ = nullptr;
     QLabel *selLabel_, *voltLabel_, *freqLabel_, *offLabel_;
@@ -137,9 +167,14 @@ private:
     QList<QPushButton *> actionButtons_;
     QPushButton *readBtn_, *resetBtn_;
     QTimer *statsTimer_;
-    Nvml *nvml_ = nullptr;
-    NvApiTemps *temps_ = nullptr;   // opened with NVML, closed on hide
-    bool tempsTried_ = false, blackwell_ = false;
+    QThread *statusThread_ = nullptr;
+    NvidiaStatusWorker *statusWorker_ = nullptr;
+    quint64 statusGeneration_ = 0, voltageToken_ = 0;
+    bool statsPending_ = false, pmRefreshPending_ = false, pmQueryInFlight_ = false;
+    QString gpuUuid_;
+    unsigned clockMHz_ = 0;
+    double pendingVoltageMv_ = 0;
+    QElapsedTimer voltageStarted_;
     class QProcess *sensorStream_ = nullptr;  // root nvcurve-sensors (Blackwell hotspot/partitions)
     bool streamFailed_ = false;
     qint64 streamAt_ = 0;                      // last line received (ms since epoch)
@@ -152,7 +187,18 @@ private:
     QVector<qint64> pointVoltages_;
     QString readGpuName_;
     QJsonObject readGpuDevice_;
+    QJsonObject lastReadDraft_;
+    QString pciDevicesDir_ = QStringLiteral("/sys/bus/pci/devices");
     bool curveReadbackValid_ = false;
+    // Root-owned: configuration, profiles and the VRAM lock last set (hal/limits.rs).
+    QString configFile_ = QStringLiteral("/etc/nvcurve/config.json"), profilesDir_ = QStringLiteral("/etc/nvcurve/profiles");
+    QString memLockFile_ = QStringLiteral("/run/nvcurve-gui/mem_lock_0.json");
+    int maxOffset_ = 500;  // MHz per point the helper accepts (max_delta_khz)
+    QString coreCapFile_ = QStringLiteral("/run/nvcurve-gui/core_cap_0.json");  // hal/limits.rs: last cap written
+    int knownCap_ = 0;               // cap in effect (MHz, incl. compensation; 0 = none) the Core cap box last accounted for
+    std::optional<int> recordedCap() const;
+    void syncCoreCap();
+    bool adoptUnseenCap();
     QVector<int> readFreq_;          // MHz each GPU point actually ran at in the last read
     int coreOffset_ = 0;
     bool curveModified_ = false;
@@ -166,6 +212,9 @@ private:
     void touchFlatten(int i) { if (flatFrom_ >= 0 && i >= flatFrom_) flatFrom_ = -1; }
     bool flattenPending() const { return flatFrom_ >= 0 && flatFrom_ < base_.size(); }
     TrialBar *trial_ = nullptr;  // "Trial apply": auto-revert unless kept
-    void revertTrial();
+    void startTrial();
+    void revertTrial(quint64 id);
+    quint64 trialId_ = 0;  // revert responsibility: bumped by every confirmed write
+    void clearReleasedLocks(const QJsonObject &reply);
     void resetCurveImpl(bool fromTrial);
 };

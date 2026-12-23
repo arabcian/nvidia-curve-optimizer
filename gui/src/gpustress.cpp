@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <algorithm>
 
@@ -63,6 +64,16 @@ void feed(Run &r, const QString &line) {
 
 bool isGpuFault(const QString &kind, int code) {
     return (kind == QLatin1String("xid") && code != 45 && code != 154) || kind == QLatin1String("amdgpu");
+}
+
+int countFaults(const QByteArray &kmsg, const QString &pci) {
+    static const QRegularExpression xid(QStringLiteral(R"(NVRM: Xid \(PCI:([0-9a-fA-F:]+)[^)]*\): (\d+))"));
+    int n = 0;
+    for (const QByteArray &line : kmsg.split('\n')) {
+        const auto m = xid.match(QString::fromUtf8(line));
+        if (m.hasMatch() && pci.startsWith(m.captured(1), Qt::CaseInsensitive) && isGpuFault(QStringLiteral("xid"), m.captured(2).toInt())) ++n;
+    }
+    return n;
 }
 
 Verdict verdict(const Run &r, int exitCode, bool crashed, bool cancelled, int gpuFaults) {

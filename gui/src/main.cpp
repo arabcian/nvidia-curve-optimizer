@@ -9,10 +9,16 @@
 // would each show a curve the other one has already changed.
 #include "icon.h"
 #include "gpustressbox.h"
+#include "i18n.h"
 #include "nvidiatab.h"
+#include "operationevents.h"
+#include "privileged.h"
 #include "theme.h"
+#include "unlock.h"
+#include "vfclockprobe.h"
 #include <QAbstractSpinBox>
 #include <QApplication>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QTabWidget>
 #include <QDir>
@@ -24,15 +30,19 @@
 #include <QLineEdit>
 #include <QLockFile>
 #include <QMainWindow>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPointer>
 #include <QStandardPaths>
 #include <algorithm>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <cstdio>
+#include <cstring>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -139,85 +149,179 @@ private:
     QPointer<QLineEdit> m_eaten;
 };
 
-/// Header band (app mark, name, theme chooser) above the curve tab. Palette tokens are read once at
-/// start-up, so a theme change restarts the app (main() does the exec).
+/// A padlock, open or closed, in the palette's colours.
+static QIcon lockIcon(bool unlocked) {
+    QPixmap px(44, 44);
+    px.setDevicePixelRatio(2.0);
+    px.fill(Qt::transparent);
+    QPainter p(&px);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QColor color(QLatin1String(unlocked ? theme::OK : theme::ACCENT));
+    p.setPen(QPen(color, 1.8, Qt::SolidLine, Qt::RoundCap));
+    p.drawArc(QRectF(7, 3, 8, 8), 0, 180 * 16);
+    p.drawLine(QPointF(7, 7), QPointF(7, 10));
+    if (!unlocked) p.drawLine(QPointF(15, 7), QPointF(15, 10));
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    p.drawRoundedRect(QRectF(4, 10, 14, 10), 2.5, 2.5);
+    p.setBrush(QColor(QLatin1String(theme::BG1)));
+    p.drawEllipse(QPointF(11, 15), 1.5, 1.5);
+    return QIcon(px);
+}
+
 class MainWindow final : public QMainWindow {
+    Q_OBJECT
 public:
     MainWindow() {
         setWindowTitle(QStringLiteral("NVIDIA Curve Optimizer"));
         setWindowIcon(appIcon(128));
-        resize(1000, 720);
+        resize(1200, 780);
         setMinimumSize(760, 560);
 
         auto *central = new QWidget;
-        auto *col = new QVBoxLayout(central);
-        col->setContentsMargins(0, 0, 0, 0);
-        col->setSpacing(0);
+        auto *root = new QVBoxLayout(central);
+        root->setContentsMargins(8, 6, 8, 6);
+        root->setSpacing(4);
 
-        auto *bar = new QHBoxLayout;
-        bar->setContentsMargins(12, 8, 12, 4);
-        bar->setSpacing(8);
         auto *mark = new QLabel;
         mark->setPixmap(appIcon(64).pixmap(QSize(20, 20)));
-        auto *name = new QLabel(QStringLiteral("NVIDIA Curve Optimizer"));
-        name->setProperty("role", "title");
-        name->setToolTip(QStringLiteral("nvcurve-gui " NVCURVE_GUI_VERSION));
-        auto *themeBox = new QComboBox;
-        for (const auto &[id, label] : theme::themes()) themeBox->addItem(label, id);
-        themeBox->setCurrentIndex(std::max(0, themeBox->findData(theme::currentTheme())));
-        themeBox->setToolTip(QStringLiteral("Colour theme (applied after a restart)"));
-        connect(themeBox, &QComboBox::activated, this, [this, themeBox](int i) {
-            const QString id = themeBox->itemData(i).toString();
-            if (id == theme::currentTheme()) return;
-            if (!theme::saveTheme(id)) {
-                QMessageBox::warning(this, windowTitle(), QStringLiteral("Could not save the theme choice."));
-                themeBox->setCurrentIndex(std::max(0, themeBox->findData(theme::currentTheme())));
-                return;
-            }
-            if (QMessageBox::question(this, windowTitle(), QStringLiteral("The theme is applied after a restart. Restart now?"))
-                == QMessageBox::Yes) theme::requestRestart();
-        });
-        bar->addWidget(mark);
-        bar->addWidget(name);
-        bar->addStretch(1);
-        bar->addWidget(new QLabel(QStringLiteral("Theme")));
-        bar->addWidget(themeBox);
-        col->addLayout(bar);
+        auto *title = new QLabel(QStringLiteral("NVIDIA Curve Optimizer"));
+        title->setProperty("role", "title");
+        title->setToolTip(QStringLiteral("nvcurve-gui " NVCURVE_VERSION));
+        auto *headRow = new QHBoxLayout;
+        headRow->setSpacing(theme::GAP_S);
+        headRow->addWidget(mark);
+        headRow->addWidget(title, 1);
+        const auto caption = [headRow](const QString &text) {
+            auto *label = new QLabel(text);
+            label->setProperty("role", "muted");
+            headRow->addWidget(label, 0, Qt::AlignVCenter);
+        };
+        caption(tr("Language"));
+        headRow->addWidget(languageBox(), 0, Qt::AlignVCenter);
+        caption(tr("Theme"));
+        headRow->addWidget(themeBox(), 0, Qt::AlignVCenter);
+        headRow->addWidget(lockButton(), 0, Qt::AlignVCenter);
+        root->addLayout(headRow);
+
         auto *tabs = new QTabWidget;
-        auto *curve = new NvidiaTab;
-        auto *test = new GpuStressBox([curve] { return !curve->operationActive(); },
-                                      [curve](const QString &pci) { return curve->testCurve(pci); });
-        const int curveIndex = tabs->addTab(curve, tr("NVIDIA Curve"));
-        const int testIndex = tabs->addTab(test, tr("GPU Test"));
-        connect(tabs, &QTabWidget::currentChanged, this, [test, testIndex](int index) {
-            if (index == testIndex) test->refresh(!qEnvironmentVariableIsEmpty("NVCURVE_GUI_FAKE") || !NvidiaTab::present());
-        });
-        connect(test, &GpuStressBox::runningChanged, this, [tabs, curveIndex, themeBox](bool running) {
-            tabs->setTabEnabled(curveIndex, !running);
-            themeBox->setEnabled(!running);
-        });
-        col->addWidget(tabs, 1);
+        curve_ = new NvidiaTab;
+        test_ = new GpuStressBox([this] { return !curve_->operationActive(); },
+                                 [this](const QString &pci) { return curve_->curveRecord(pci); });
+        const int curveIndex = tabs->addTab(curve_, tr("NVIDIA Curve"));
+        const int testIndex = tabs->addTab(test_, tr("GPU Test"));
+        const auto refreshTest = [this](bool probe) {
+            const bool blocked = !qEnvironmentVariableIsEmpty("NVCURVE_GUI_FAKE") || !NvidiaTab::present();
+            test_->refresh(blocked, !probe && NvidiaTab::asleep());
+        };
+        connect(tabs, &QTabWidget::currentChanged, this, [refreshTest, testIndex](int index) { if (index == testIndex) refreshTest(false); });
+        connect(test_, &GpuStressBox::probeRequested, this, [refreshTest] { refreshTest(true); });
+        // A curve write during the GPU test would falsify the result.
+        connect(&operations::events(), &operations::Events::changed, this,
+                [this, tabs, curveIndex] { tabs->setTabEnabled(curveIndex, !test_->operationActive()); });
+        root->addWidget(tabs, 1);
         setCentralWidget(central);
     }
+
+protected:
+    void closeEvent(QCloseEvent *e) override {
+        QStringList active = privileged::activeOperations();
+        if (test_->operationActive()) active << tr("GPU Test");
+        if (curve_->trialActive()) active << tr("Curve trial");
+        if (!active.isEmpty()) {
+            QMessageBox::information(this, tr("Exit deferred"), tr("Finish the active operations before exiting NVIDIA Curve Optimizer.")
+                                     + QStringLiteral("\n\n") + active.join(QLatin1Char('\n')));
+            e->ignore();
+            return;
+        }
+        unlock::Manager::instance().lock();
+        QMainWindow::closeEvent(e);
+    }
+
+private:
+    QComboBox *languageBox() {
+        auto *box = new QComboBox;
+        box->setToolTip(tr("Interface language. Applied by restarting the app."));
+        for (const auto &[id, name] : i18n::languages()) box->addItem(id == QLatin1String("auto") ? tr("Auto") : name, id);
+        box->setCurrentIndex(std::max(0, box->findData(i18n::choice())));
+        connect(box, &QComboBox::activated, this, [this, box](int i) {
+            const QString id = box->itemData(i).toString();
+            if (id == i18n::choice()) return;
+            if (!i18n::saveChoice(id)) {
+                QMessageBox::warning(this, tr("Language"), tr("Could not save the language choice."));
+                return;
+            }
+            if (QMessageBox::question(this, tr("Language"), tr("Restart now to apply the language?")) == QMessageBox::Yes)
+                theme::requestRestart();
+        });
+        return box;
+    }
+
+    QComboBox *themeBox() {
+        auto *box = new QComboBox;
+        box->setToolTip(tr("Colour theme."));
+        for (const auto &[id, name] : theme::themes()) box->addItem(theme::themePreviewIcon(id), name, id);
+        box->setCurrentIndex(std::max(0, box->findData(theme::currentTheme())));
+        connect(box, &QComboBox::activated, this, [this, box](int i) {
+            if (theme::applyLivePreference(*qApp, box->itemData(i).toString())) return;
+            box->setCurrentIndex(std::max(0, box->findData(theme::currentTheme())));
+            QMessageBox::warning(this, tr("Theme"), tr("Could not save the theme choice."));
+        });
+        return box;
+    }
+
+    /// Writing new values requires an explicit unlock from this button.
+    QToolButton *lockButton() {
+        auto *button = new QToolButton;
+        button->setObjectName(QStringLiteral("lockButton"));
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        button->setIconSize(QSize(22, 22));
+        button->setPopupMode(QToolButton::MenuButtonPopup);
+        auto *menu = new QMenu(button);
+        menu->addAction(tr("Set or change unlock PIN…"), this, [this] { unlock::Manager::instance().changePin(this); });
+        button->setMenu(menu);
+        const auto show = [button](bool on) {
+            button->setIcon(lockIcon(on));
+            button->setText(on ? tr("Unlocked") : tr("Locked"));
+            button->setToolTip((on ? tr("New values can be written. Click to lock. The window locks when closed or after 10 minutes without input.")
+                                   : tr("Writing new values (curves, clocks and driver options) needs the PIN. Click to unlock."))
+                               + QStringLiteral("\n") + tr("Set or change the PIN: the arrow next to this button."));
+        };
+        theme::bindPresentation(button, [show] { show(unlock::Manager::instance().unlocked()); });
+        connect(&unlock::Manager::instance(), &unlock::Manager::changed, button, show);
+        connect(button, &QToolButton::clicked, this, [this] {
+            auto &m = unlock::Manager::instance();
+            if (m.unlocked()) m.lock(); else m.requestUnlock(this);
+        });
+        return button;
+    }
+
+    NvidiaTab *curve_ = nullptr;
+    GpuStressBox *test_ = nullptr;
 };
 
 int main(int argc, char **argv) {
+    // "Measure SM clock": this program again as a short-lived child (vfclockprobe.h).
+    if (argc == 3 && !std::strcmp(argv[1], "--vf-clock-probe")) return vfprobe::run(argv[2]);
+
     QApplication app(argc, argv);
     app.setApplicationName("nvcurve-gui");
-    app.setApplicationVersion(NVCURVE_GUI_VERSION);
+    app.setApplicationVersion(NVCURVE_VERSION);
     app.setDesktopFileName("nvcurve-gui");
+    unlock::sealProcess();
+    i18n::install(app);  // before any widget or dialog text exists
     theme::load();  // palette tokens first: the icon below is drawn in them
     app.setWindowIcon(appIcon(128));
     app.installEventFilter(new NoComboWheel(&app));  // deliberate, see NoComboWheel — keep it
     app.installEventFilter(new SpinSelectAll(&app));
 
     const QStringList args = app.arguments();
-    if (args.contains("--version") || args.contains("-V")) { std::printf("nvcurve-gui %s\n", NVCURVE_GUI_VERSION); return 0; }
+    if (args.contains("--version") || args.contains("-V")) { std::printf("nvcurve-gui %s\n", NVCURVE_VERSION); return 0; }
 
     if (qEnvironmentVariableIsEmpty("NVCURVE_GUI_FAKE") && !NvidiaTab::present()) {
         std::fputs("nvcurve-gui: no NVIDIA GPU found.\n", stderr);
         theme::apply(app);
-        QMessageBox::critical(nullptr, QStringLiteral("NVIDIA Curve Optimizer"), QStringLiteral("No NVIDIA GPU found."));
+        QMessageBox::critical(nullptr, QStringLiteral("NVIDIA Curve Optimizer"), QCoreApplication::translate("MainWindow", "No NVIDIA GPU found."));
         return 1;
     }
 
@@ -240,7 +344,7 @@ int main(int argc, char **argv) {
 
     const int rc = app.exec();
     if (!theme::restartRequested()) return rc;
-    // Theme change: start again in place. The lock goes first, or the new process would find this
+    // Language change: start again in place. The lock goes first, or the new process would find this
     // one still running.
     lock.unlock();
     std::vector<char *> av(argv, argv + argc);
@@ -249,3 +353,5 @@ int main(int argc, char **argv) {
     std::perror("nvcurve-gui: restart failed");
     return rc;
 }
+
+#include "main.moc"

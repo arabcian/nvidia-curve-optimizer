@@ -26,6 +26,21 @@ doğrulanmıştır.
 
 ---
 
+## 1.1.0 — Centurion'ın güncel seviyesine eşitleme
+
+- **Kilit PIN'i.** Yeni değer yazan işlemler, isteği gönderen pencere 4 haneli PIN ile açılmadıkça root helper
+  tarafından reddedilir (`crates/nvcurve/src/unlock.rs`); denetim GUI'de değil, root tarafındadır. Okuma, sıfırlama,
+  kayıtlı profili adıyla uygulama, autoload ve `pkexec` olmadan root olarak çalıştırılan komutlar etkilenmez. PIN tuzlu
+  özet olarak `/etc/nvcurve/pin.json` içinde durur; 5. yanlıştan sonra bekleme başlar, 10. yanlışta PIN devre dışı kalır.
+- **Yeni polkit eylemi `com.nvcurve.gui.set-pin`** → `nvcurve-pin-helper`: her seviyede, her seferinde yönetici parolası.
+- **Sürücü seçenekleri** (`nvreg_set`): yalnızca değişen seçenekler, beklenen eski değerleriyle gönderilir; dosya bu
+  arada değiştiyse yazılmaz. Listeleme root istemez (`nvcurve driver-options`).
+- **Eğri günlüğü** `/var/lib/nvcurve/oc-journal.jsonl`: uygulanan eğrilerin root sahipli, salt eklenen kaydı.
+- **Çoklu GPU düzeltmesi:** GUI, PCI bus ile eşlenmiş kimliği (`unique_pci_bus`) artık kabul eder; önceden birden fazla
+  GPU'lu sistemde Apply Offsets kapalı kalıyordu.
+
+---
+
 ## 1.0.0 — Centurion'dan ayrıştırma
 
 ### Kaldırılan saldırı yüzeyi
@@ -43,7 +58,7 @@ doğrulanmıştır.
 - Yalnızca root çalıştırabilir (`geteuid() == 0`); `umask 022` sabitlenir (pkexec
   çağıranın umask'ini miras bırakır); `RLIMIT_CORE = 0` (çökme, NvAPI oturum
   belleğini dosyaya bırakmaz).
-- **15 işlemlik allowlist** (`dispatch`); bilinmeyen `op` reddedilir.
+- **Sabit işlem allowlist'i** (`dispatch`); bilinmeyen `op` reddedilir.
 - stdin ≤ 1 MiB, geçerli UTF-8, JSON nesnesi olmak zorunda.
 - Profil adı **kanonik** olmak zorunda (harf/rakam, boşluk, `_ - ( )`, ≤ 64 karakter);
   yol `/etc/nvcurve/profiles/<ad>.json` olarak helper'ın kendisi kurar.
@@ -65,7 +80,7 @@ doğrulanmıştır.
 
 ### polkit
 
-- `com.nvcurve.gui.policy`: iki eylem, her biri `exec.path` ile kendi helper'ına **sabitlenmiş**
+- `com.nvcurve.gui.policy`: üç eylem, her biri `exec.path` ile kendi helper'ına **sabitlenmiş**
   (bu ek açıklama yoksa pkexec genel `org.freedesktop.policykit.exec` eylemine düşüp her
   çağrıda parola sorar). Varsayılan: `set-params` → `auth_admin_keep`; yalnızca salt okunur
   `sensors` → `allow_active=yes`.

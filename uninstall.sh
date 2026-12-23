@@ -69,7 +69,7 @@ REPLY=""
 if [[ -d /usr/libexec/centurion || -d /usr/local/libexec/centurion || -d /etc/centurion ]]; then
     echo "Centurion is installed: /etc/nvcurve (shared profiles + config) is kept."
 else
-    read -r -p "Also remove saved V/F profiles, config and guard state (/etc/nvcurve, /var/lib/nvcurve, /var/cache/nvcurve)? [y/N] " REPLY || REPLY=""
+    read -r -p "Also remove saved V/F profiles, config, unlock PIN and guard state (/etc/nvcurve, /var/lib/nvcurve, /var/cache/nvcurve)? [y/N] " REPLY || REPLY=""
 fi
 if [[ "$REPLY" =~ ^[Yy]$ ]]; then
     rm -rf /etc/nvcurve /var/lib/nvcurve /var/cache/nvcurve

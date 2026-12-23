@@ -25,6 +25,7 @@
 #   $PREFIX/bin/nvcurve                              CLI (Rust)
 #   $PREFIX/libexec/nvcurve-gui/nvcurve-root-helper  pkexec target (root:root, 0700)
 #   $PREFIX/libexec/nvcurve-gui/nvcurve-sensors      read-only sensor stream (root:root, 0755)
+#   $PREFIX/libexec/nvcurve-gui/nvcurve-pin-helper   sets the unlock PIN (root:root, 0755; always asks for the password)
 #   $PREFIX/libexec/nvcurve-gui/nvcurve-boot-guard   pauses the boot-time profile after a crashed boot
 #   /usr/share/polkit-1/actions/com.nvcurve.gui.policy
 #   /etc/polkit-1/rules.d/49-nvcurve-gui.rules
@@ -108,6 +109,7 @@ if (( BUILD )); then
         for d in "${MISSING[@]}"; do echo "   - $d"; done
         echo
         echo "  Debian/Ubuntu: sudo apt install cargo cmake g++ qt6-base-dev qt6-svg-dev pkg-config"
+        echo "                 (Turkish interface: also qt6-tools-dev qt6-l10n-tools)"
         echo "  Arch/Manjaro : sudo pacman -S rust cmake qt6-base qt6-svg pkgconf"
         echo "  Fedora       : sudo dnf install cargo cmake gcc-c++ qt6-qtbase-devel qt6-qtsvg-devel pkgconf"
         echo "  Gentoo       : sudo emerge dev-lang/rust dev-build/cmake dev-qt/qtbase dev-qt/qtsvg"
@@ -121,7 +123,7 @@ if (( BUILD )); then
 fi
 
 T=target/release
-for f in nvcurve nvcurve-root-helper nvcurve-sensors nvcurve-boot-guard nvcurve-gpustress; do
+for f in nvcurve nvcurve-root-helper nvcurve-pin-helper nvcurve-sensors nvcurve-boot-guard nvcurve-gpustress; do
     [[ -x $T/$f ]] || { err "$T/$f not found — run without --no-build"; exit 1; }
 done
 [[ -x gui/build/nvcurve-gui ]] || { err "gui/build/nvcurve-gui not found — run without --no-build"; exit 1; }
@@ -161,7 +163,7 @@ install -d "${own[@]}" -m 0755 "$DESTDIR$LIBEXEC" "$DESTDIR$PREFIX/bin"
 # action pins pkexec's exec.path to this exact file, so its content can never be swapped by a
 # non-root user.
 install "${own[@]}" -m 0700 "$T/nvcurve-root-helper" "$DESTDIR$LIBEXEC/"
-install "${own[@]}" -m 0755 "$T/nvcurve-sensors" "$T/nvcurve-boot-guard" "$T/nvcurve" "$T/nvcurve-gpustress" "$DESTDIR$LIBEXEC/"
+install "${own[@]}" -m 0755 "$T/nvcurve-sensors" "$T/nvcurve-pin-helper" "$T/nvcurve-boot-guard" "$T/nvcurve" "$T/nvcurve-gpustress" "$DESTDIR$LIBEXEC/"
 # The CLI lives in LIBEXEC (the boot service runs it from there). It is put on PATH only when that
 # cannot hide or replace another `nvcurve` (Centurion installs its own to /usr/bin).
 # Only replace our own symlink. A previous regular file has no ownership marker.

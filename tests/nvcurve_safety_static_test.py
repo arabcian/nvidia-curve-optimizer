@@ -5,6 +5,13 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 def src(p): return (ROOT / p).read_text()
 class Invariants(unittest.TestCase):
+    def test_autoload_journal_requires_a_verified_apply(self):
+        apply = src('crates/nvcurve/src/profiles/apply.rs')
+        cli = src('crates/nvcurve/src/bin/nvcurve.rs')
+        success = apply.split('Autoload::Applied => {', 1)[1].split('Autoload::NotWritten(e) =>', 1)[0]
+        self.assertIn('ocjournal::record(idx, "boot default (autoload)")', success)
+        self.assertNotIn('ocjournal::record(idx, "boot default (autoload)")', cli)
+
     def test_t40_identity_and_actual_plan_contract(self):
         g=src('crates/nvcurve/src/hal/gpu.rs'); a=src('crates/nvcurve/src/profiles/apply.rs')
         ops=src('crates/nvcurve/src/ops.rs'); root=src('crates/nvcurve/src/bin/nvcurve-root-helper.rs')
@@ -99,7 +106,7 @@ class Invariants(unittest.TestCase):
         # without one the old cap is released last.
         self.assertIn('let changes = changed_points(&deltas, &previous_offsets);',body)
         self.assertLess(body.index('limits::set_gpu_locked_clocks(0, max, idx)'),body.index('vfcurve::write_prepared_offsets('))
-        self.assertLess(body.index('limits::set_power_limit(wanted, idx)'),body.index('limits::reset_gpu_locked_clocks(idx)'))
+        self.assertLess(body.index('limits::set_power_limit(wanted, idx)'),body.rindex('limits::reset_gpu_locked_clocks(idx)'))
         # A rollback that changed the core cap goes to stock, never to the old curve uncapped.
         rev=a[a.index('fn revert_profile('):a.index('pub fn apply_profile(')]
         self.assertLess(rev.index('crate::ops::reset_vf_offsets_verified(t.nvapi, None)'),rev.index('limits::reset_gpu_locked_clocks(idx)'))
@@ -133,8 +140,11 @@ class Invariants(unittest.TestCase):
         self.assertIn('pub fn reset_vf_offsets_verified(',s)
         self.assertIn('vfcurve::verify_readback(&zero, &now)',s)
         self.assertIn('ops::reset_vf_offsets_verified(a.gpu(), domain)',src('crates/nvcurve/src/bin/nvcurve.rs'))
-        self.assertIn('Err(e) => { errs.push(format!("V/F reset: {e}")); return (done, errs); }',s)
-        self.assertIn('ops::reset_gpu_curve_verified(gpu)?',root)
+        reset_all=s.split('pub fn reset_everything_with(',1)[1].split('\n}\n',1)[0]
+        curve_err=reset_all.split('Err(e) => {',1)[1].split('}\n    }',1)[0]
+        self.assertIn('format!("V/F reset: {e}',curve_err); self.assertIn('return r;',curve_err)
+        self.assertLess(reset_all.index('hw.curve()'),reset_all.index('hw.all_clock_offsets()'))
+        self.assertIn('ops::reset_gpu_curve_verified(gpu)',root)
 
     def test_gui_profile_offset_parsing(self):
         s=src('gui/src/nvidiatab.cpp')
@@ -182,7 +192,7 @@ class Invariants(unittest.TestCase):
         # Both GUI applies note the profile's extras when they apply it; the revert reads that note,
         # never the profile file, which may have changed during the trial.
         for op in ('op_apply_gpu_offsets','op_apply_named_profile'):
-            self.assertIn('note_trial_extras(gpu, name);',fn(op))
+            self.assertIn('note_trial_extras(gpu, ',fn(op))
         self.assertIn('ops::reset_trial_verified(gpu, read_trial_extras(gpu))',fn('op_reset_gpu_curve'))
         self.assertNotIn('load_profile',fn('op_reset_gpu_curve'))
 

@@ -36,6 +36,7 @@ fn vram_passes() {
     assert_eq!(lines[0]["ev"], "start");
     assert!(lines.iter().all(|l| l["ev"] != "error"));
     assert_eq!((end(&lines)["status"].as_str(), code), (Some("pass"), 0));
+    assert!(end(&lines)["passes"].as_u64().unwrap() > 0);
     assert_eq!(end(&lines)["errors"], 0);
     assert!(end(&lines)["passes"].as_u64().unwrap() > 0);
 }

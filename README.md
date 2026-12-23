@@ -137,7 +137,7 @@ This app and [Centurion](https://github.com/arabcian/centurion) can be installed
   stable uptime; a boot that dies in between pauses the autoload until
   `nvcurve-boot-guard reset`, so a too-aggressive curve cannot crash-loop the
   machine.
-- Colour themes: 21 palettes, chosen in the header; the choice is stored in
+- Colour themes: 66 palettes, chosen in the header; the choice is stored in
   `~/.config/nvcurve-gui/gui.ini` and applied at once.
 - English and Turkish: *Language* in the header, or `NVCURVE_LANG=tr`.
 

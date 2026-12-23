@@ -8,10 +8,8 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QJsonArray>
 #include <QPointer>
 #include <QProcess>
-#include <QStandardPaths>
 #include <QTimer>
 #include <memory>
 
@@ -24,15 +22,6 @@ static QString describe(const operations::Entry &e) {
     case operations::Phase::Running: break;
     case operations::Phase::TimedOut: phase = QT_TRANSLATE_NOOP("privileged", "Timed out; process still tracked"); break;
     case operations::Phase::OwnerGone: phase = QT_TRANSLATE_NOOP("privileged", "Owner closed; process still tracked"); break;
-    case operations::Phase::Exited:
-        switch (e.outcome) {
-        case operations::Outcome::Unknown: phase = QT_TRANSLATE_NOOP("privileged", "Exited; outcome unknown"); break;
-        case operations::Outcome::ReportedOk: phase = QT_TRANSLATE_NOOP("privileged", "Exited; helper reported OK (not independent verification)"); break;
-        case operations::Outcome::ReportedFailure: phase = QT_TRANSLATE_NOOP("privileged", "Exited; helper reported failure"); break;
-        case operations::Outcome::NotStarted: phase = QT_TRANSLATE_NOOP("privileged", "Failed to start"); break;
-        case operations::Outcome::Conflict: phase = QT_TRANSLATE_NOOP("privileged", "Rejected: conflicting resource reservation"); break;
-        }
-        break;
     }
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(e.time.time_since_epoch()).count();
     return QStringLiteral("%1 · #%2 · %3 · %4").arg(QDateTime::fromMSecsSinceEpoch(qint64(ms),QTimeZone::utc()).toString(Qt::ISODateWithMs))
@@ -175,7 +164,7 @@ static void runInternal(const QString &helper, const QByteArray &payload, QObjec
     });
     QObject::connect(proc, &QProcess::errorOccurred, proc, [=](QProcess::ProcessError e) {
         if (e != QProcess::FailedToStart) return;
-        registry.finish(operation, operations::Outcome::NotStarted);
+        registry.finish(operation);
         Q_EMIT operations::events().helperChanged();
         Result r; r.error = QCoreApplication::translate("privileged", "could not start pkexec: %1").arg(proc->errorString());
         proc->deleteLater();
@@ -184,7 +173,7 @@ static void runInternal(const QString &helper, const QByteArray &payload, QObjec
     QObject::connect(proc, &QProcess::finished, proc, [=](int code, QProcess::ExitStatus exitStatus) {
         proc->deleteLater();
         if (*done) {
-            registry.finish(operation, operations::Outcome::Unknown); // timeout: process has actually exited
+            registry.finish(operation); // timeout: process has actually exited
             Q_EMIT operations::events().helperChanged();
             return;
         }
@@ -225,8 +214,7 @@ static void runInternal(const QString &helper, const QByteArray &payload, QObjec
         } else {
             r.error = err.isEmpty() ? QCoreApplication::translate("privileged", "helper exited with code %1.").arg(code) : err;
         }
-        registry.finish(operation, !r.reached ? operations::Outcome::Unknown :
-            r.ok() ? operations::Outcome::ReportedOk : operations::Outcome::ReportedFailure);
+        registry.finish(operation);
         Q_EMIT operations::events().helperChanged();
         finish(r);
     });

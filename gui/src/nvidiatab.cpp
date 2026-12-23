@@ -64,7 +64,6 @@ static QString sysfsPci(QString pci) {
 #include "nvml.h"
 #include "nvregdialog.h"
 #include <QSlider>
-#include <QSplitter>
 #include <QScrollArea>
 #include <QGridLayout>
 #include <QSettings>
@@ -1175,7 +1174,7 @@ void NvidiaTab::startSensorStream() {
         vram_->setToolTip(parts.isEmpty() ? QString() : tr("Hottest memory sensor. All: %1").arg(parts.join("  ")));
     });
     // Context is `p` (it outlives the tab: the helper exits only once its stdin closes, after
-    // ~NvidiaTab): `self` guards every touch of the tab, as in the Ryzen / Intel tabs.
+    // ~NvidiaTab): `self` guards every touch of the tab.
     QPointer<NvidiaTab> self(this);
     connect(p, &QProcess::finished, p, [self, p](int code) {
         if (self && self->sensorStream_ == p) {

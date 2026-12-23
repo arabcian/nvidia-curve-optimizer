@@ -1,9 +1,6 @@
 #pragma once
-// Run a root helper through pkexec, asynchronously — port of privileged.py.
-//
-// Unlike the Python version (blocking subprocess.run on the GUI thread, which
-// froze the window while the polkit dialog was up), this is non-blocking:
-// the callback fires on the GUI thread when the helper finishes.
+// Run a root helper through pkexec, asynchronously: the callback fires on the
+// GUI thread when the helper finishes.
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
@@ -11,8 +8,6 @@
 #include <functional>
 
 namespace privileged {
-
-inline constexpr const char *INSTALL_PREFIX = NVCURVE_HELPER_DIR;
 
 /// Installed helper path (the one the polkit actions pin).
 QString helperPath(const QString &relative);

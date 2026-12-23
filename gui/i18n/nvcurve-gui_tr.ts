@@ -1535,26 +1535,6 @@ Yeni bir eğriyi denerken ekran bozulursa veya oyun donarsa sürenin dolmasını
             <translation>Sahip kapandı; süreç hâlâ izleniyor</translation>
         </message>
         <message>
-            <source>Exited; outcome unknown</source>
-            <translation>Sonlandı; sonuç bilinmiyor</translation>
-        </message>
-        <message>
-            <source>Exited; helper reported OK (not independent verification)</source>
-            <translation>Sonlandı; yardımcı başarılı bildirdi (bağımsız doğrulama değil)</translation>
-        </message>
-        <message>
-            <source>Exited; helper reported failure</source>
-            <translation>Sonlandı; yardımcı hata bildirdi</translation>
-        </message>
-        <message>
-            <source>Failed to start</source>
-            <translation>Başlatılamadı</translation>
-        </message>
-        <message>
-            <source>Rejected: conflicting resource reservation</source>
-            <translation>Reddedildi: çakışan kaynak rezervasyonu</translation>
-        </message>
-        <message>
             <source>pkexec was not found. Install polkit.</source>
             <translation>pkexec bulunamadı. polkit paketini kurun.</translation>
         </message>

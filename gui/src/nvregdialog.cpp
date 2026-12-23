@@ -13,7 +13,6 @@
 #include <QGridLayout>
 #include <QHash>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>

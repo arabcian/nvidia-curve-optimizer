@@ -1,6 +1,5 @@
 #include "i18n.h"
 #include <QCoreApplication>
-#include <QFile>
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QRegularExpression>

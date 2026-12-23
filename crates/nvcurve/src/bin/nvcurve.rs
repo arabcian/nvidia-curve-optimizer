@@ -287,23 +287,24 @@ fn cmd_write(a: &Args, cfg: &Config) {
     if dry {
         // The same checks the real write makes before it touches the GPU: a preview must not report
         // success for a point or delta the write would refuse. --global picks its points from the live
-        // curve, which a dry run does not read: those are checked when written.
-        if !glob {
-            let errs = validate_write(&deltas, max_override.unwrap_or(cfg.max_delta_khz));
-            if !errs.is_empty() {
-                println!("{target}");
-                for e in errs { eprintln!("Error: {e}"); }
-                eprintln!("DRY RUN — this write would be refused.");
-                exit(1);
-            }
+        // curve: it is read (root, nothing written) so those points are checked too.
+        if glob {
+            require_root();
+            let (g, name) = open_gpu(a);
+            let (state, _) = vfcurve::read_curve_with_raw_ct(g, &name).unwrap_or_else(|e| die(1, format!("Failed to read curve: {e}")));
+            deltas = vfcurve::global_offset_deltas(&state, dk);
+        }
+        let errs = validate_write(&deltas, max_override.unwrap_or(cfg.max_delta_khz));
+        if !errs.is_empty() {
+            println!("{target}");
+            for e in errs { eprintln!("Error: {e}"); }
+            eprintln!("DRY RUN — this write would be refused.");
+            exit(1);
         }
         println!("{target}\n\nDRY RUN — would send:");
-        if glob { println!("  Target: Global active points (validated against the live curve when written)"); }
-        else {
-            let keys: Vec<i64> = deltas.keys().copied().collect();
-            let tail = if keys.len() > 5 { format!(" ...and {} more", keys.len() - 5) } else { String::new() };
-            println!("  Points: {:?}{tail}", &keys[..keys.len().min(5)]);
-        }
+        let keys: Vec<i64> = deltas.keys().copied().collect();
+        let tail = if keys.len() > 5 { format!(" ...and {} more", keys.len() - 5) } else { String::new() };
+        println!("  Points: {:?}{tail}", &keys[..keys.len().min(5)]);
         println!("  Delta:  {dk:+} kHz ({delta:+.0} MHz)");
         if let Some(m) = a.mhz("--max-delta") { println!("  Max delta override: {m:+.0} MHz"); }
         return;

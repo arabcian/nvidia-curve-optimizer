@@ -168,6 +168,14 @@ class Invariants(unittest.TestCase):
         ops = src('crates/nvcurve/src/ops.rs')
         self.assertNotIn('use crate::profiles::native::{load_profile, profile_path};', ops)
 
+    def test_global_dry_run_checks_the_points_it_would_write(self):
+        w=src('crates/nvcurve/src/bin/nvcurve.rs')
+        dry=w[w.index('    if dry {'):w.index('DRY RUN — would send:')]
+        # --global picks its points from the live curve: the preview reads it and validates them too.
+        self.assertIn('vfcurve::global_offset_deltas(&state, dk)',dry)
+        self.assertNotIn('if !glob {',dry)
+        self.assertIn('validate_write(&deltas',dry)
+
     def test_syntactic_braces(self):
         # Quote- and comment-aware nesting heuristic. Not a Rust parser.
         files=['crates/nvcurve/src/nvapi.rs','crates/nvcurve/src/hal/vfcurve.rs','crates/nvcurve/src/hal/flatten_guard.rs',

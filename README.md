@@ -1,5 +1,7 @@
 # nvcurve-gui
 
+[![Tests](https://github.com/arabcian/nvidia-curve-optimizer/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/arabcian/nvidia-curve-optimizer/actions/workflows/tests.yml)
+
 <img width="1575" height="885" alt="Screenshot" src="https://github.com/user-attachments/assets/cb3262ca-94d2-448d-99ba-58ebdd0a6255" />
 
 > ## ⚠️ Disclaimer — read before using

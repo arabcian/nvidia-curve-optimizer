@@ -29,10 +29,7 @@ impl From<&str> for GuardIssue {
 /// own shape is the driver's data (Blackwell has 150-200 MHz jumps at one
 /// voltage), so only a drop the *offsets* introduce is rejected; a one-point
 /// spike shows up as such a drop on its far side.
-pub fn validate_curve_shape(state: &CurveState, deltas: &PointDeltas) -> Result<(), String> {
-    validate_curve_shape_detailed(state, deltas).map_err(|e| e.message)
-}
-pub fn validate_curve_shape_detailed(state: &CurveState, deltas: &PointDeltas) -> Result<(), GuardIssue> {
+pub fn validate_curve_shape(state: &CurveState, deltas: &PointDeltas) -> Result<(), GuardIssue> {
     let mut previous: Option<&VfPoint> = None;
     for p in state.points.iter().filter(|p| p.domain == Domain::Gpu && p.freq_khz != 0) {
         let base = p.base_freq_khz();
@@ -65,11 +62,6 @@ pub fn validate_curve_shape_detailed(state: &CurveState, deltas: &PointDeltas) -
 /// another writer before sending a SET_CLOCK_BOOST_TABLE request.
 pub fn verify_flatten_preflight(
     initial: &CurveState, confirmation: &CurveState, from: i64, mhz: i64, deltas: &PointDeltas,
-) -> Result<(), String> {
-    verify_flatten_preflight_detailed(initial, confirmation, from, mhz, deltas).map_err(|e| e.message)
-}
-pub fn verify_flatten_preflight_detailed(
-    initial: &CurveState, confirmation: &CurveState, from: i64, mhz: i64, deltas: &PointDeltas,
 ) -> Result<(), GuardIssue> {
     let target_khz = mhz.checked_mul(1000).ok_or("target frequency overflow")?;
     if initial.points.len() != confirmation.points.len() {
@@ -96,7 +88,7 @@ pub fn verify_flatten_preflight_detailed(
             }
         }
     }
-    validate_curve_shape_detailed(initial, deltas)?;
+    validate_curve_shape(initial, deltas)?;
 
     // Check the point immediately before the plateau; a steep rising anchor
     // above the flat region would create a fold, regardless of CT validity.
@@ -169,7 +161,7 @@ mod tests {
         let mut d = PointDeltas::new();
         d.extend([(29, 0), (30, -250_000), (31, 0)]); // fold: 30 drops below 29
         assert!(validate_curve_shape(&s, &d).is_err());
-        assert_eq!(validate_curve_shape_detailed(&s, &d).unwrap_err().indices, vec![29, 30]);
+        assert_eq!(validate_curve_shape(&s, &d).unwrap_err().indices, vec![29, 30]);
         d.extend([(29, 0), (30, 200_000), (31, 0)]);  // one-point spike
         assert!(validate_curve_shape(&s, &d).is_err());
     }

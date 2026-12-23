@@ -12,11 +12,8 @@ int main(int argc, char **argv) {
     check(!tunejournal::store(path,record,false));
     const auto first=tunejournal::read(path); check(first && first->size()==1);
     record["reply"]="reported_ok";
-    record["receipts"]=QJsonArray{tunejournal::receipt(QJsonObject{{"key","cpu.epp"},{"ok",true},{"written",1},{"readback_expected",1},{"readback_matched",1},{"readback_missing",0},{"mismatch_count",0},{"error","private path"}})};
     check(tunejournal::store(path,record,true));
     const auto updated=tunejournal::read(path); check(updated && updated->at(0).toObject()==record);
-    const auto receipt=record.value("receipts").toArray().at(0).toObject();
-    check(!receipt.contains("error") && tunejournal::status(receipt)==tunereceipt::Status::Match);
     check(!(QFile::permissions(path)&(QFileDevice::ReadGroup|QFileDevice::ReadOther)));
     const auto pendingPath=dir.filePath("pending.json");
     for (int i=0; i<tunejournal::maxRows; ++i)

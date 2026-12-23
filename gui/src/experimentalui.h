@@ -69,13 +69,8 @@ public:
         int all = -row_->spacing();
         for (const QWidget *part : std::as_const(parts_))
             if (!part->isHidden()) all += part->minimumSizeHint().width() + row_->spacing();
-        const auto want = !stacked_ && width >= all ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
+        const auto want = width >= all ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
         if (row_->direction() != want) { row_->setDirection(want); updateGeometry(); }
-    }
-    // One under the other whatever the width (a neighbour has the other half of the page).
-    void setStacked(bool on) {
-        stacked_ = on;
-        fit(isVisible() ? width() : on ? 0 : QWIDGETSIZE_MAX);
     }
     QSize minimumSizeHint() const override {
         int width = 0, height = 0;
@@ -100,7 +95,6 @@ protected:
 
 private:
     QBoxLayout *row_;
-    bool stacked_ = false;
     QList<QWidget *> parts_;
 };
 

@@ -289,7 +289,7 @@ fn preflight_profile(gpu_index: usize, p: &ProfileData, cfg: &Config,
     if state.points.iter().all(|p| p.domain != Domain::Gpu) {
         return Err("no GPU V/F points available".into());
     }
-    flatten_guard::validate_curve_shape_detailed(&state, &deltas).map_err(|e| {
+    flatten_guard::validate_curve_shape(&state, &deltas).map_err(|e| {
         invalid_points.extend(e.indices); format!("V/F safety preflight: {}", e.message)
     })?;
     // No V3 base tuples (driver without them, or rejected by the V1 cross-check in read_curve).
@@ -307,7 +307,7 @@ fn preflight_profile(gpu_index: usize, p: &ProfileData, cfg: &Config,
     }
     let (confirmation, _raw2) = vfcurve::read_curve_with_raw_ct(g, &gname)?;
     if let Some((from, mhz)) = p.flatten() {
-        flatten_guard::verify_flatten_preflight_detailed(&state, &confirmation, from, mhz, &deltas)
+        flatten_guard::verify_flatten_preflight(&state, &confirmation, from, mhz, &deltas)
             .map_err(|e| { invalid_points.extend(e.indices); format!("Flatten safety preflight: {}", e.message) })?;
     } else {
         if confirmation.points.len() != state.points.len() || state.points.iter().zip(&confirmation.points)

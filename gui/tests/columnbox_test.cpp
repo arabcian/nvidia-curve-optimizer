@@ -29,8 +29,4 @@ int main(int argc, char **argv) {
     CHECK(!across(400) && parts[1]->y() > parts[0]->y() && parts[1]->x() == parts[0]->x());
     parts[2]->hide();  // room for the two that are left
     CHECK(across(500));
-    box->setStacked(true);
-    CHECK(!across(900));
-    box->setStacked(false);
-    CHECK(across(900));
 }

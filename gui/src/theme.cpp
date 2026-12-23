@@ -185,15 +185,12 @@ bool g_sheetCurrent = false;
 // Token contents may change only on the GUI thread.
 std::array<std::array<char, 8>, 19> activeStorage{};
 quint64 g_revision = 0;
-qint64 g_lastLiveRefreshNanos = 0;
 bool g_refreshing = false;
 bool g_restart = false;
-bool g_navColor = false;
 QString g_accent;  // "#rrggbb" laid over the palette's own accent; empty: none
 bool g_compact = false;
 Typography g_typography;
 QString g_numericFamily;
-std::function<bool()> g_restartGuard;
 QSettings settings() {
     return QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("nvcurve-gui"), QStringLiteral("gui"));
 }
@@ -269,12 +266,6 @@ std::optional<QStringList> repairPaletteContrast(const QStringList &colors) {
         if (!check.exempt && check.ratio < check.target) return std::nullopt;
     return result;
 }
-bool saveCustomPalette(const QStringList &colors) {
-    if (!validCustomPalette(colors)) return false;
-    auto s = settings();
-    s.setValue(QStringLiteral("customTheme/colors"), colors);
-    s.sync(); return s.status() == QSettings::NoError;
-}
 QString currentTheme() { return g_current; }
 
 QIcon themePreviewIcon(const QString &id) {
@@ -299,21 +290,6 @@ QIcon themePreviewIcon(const QString &id) {
     return QIcon(preview);
 }
 
-bool compactDensity() { return g_compact; }
-bool saveCompactDensity(bool compact) {
-    auto s = settings(); s.setValue(QStringLiteral("ui/compact_density"), compact);
-    s.sync(); return s.status() == QSettings::NoError;
-}
-bool colorNavIcons() { return g_navColor; }
-bool saveColorNavIcons(bool on) {
-    auto s = settings(); s.setValue(QStringLiteral("ui/nav_icon_colors"), on);
-    s.sync(); if (s.status() != QSettings::NoError) return false;
-    g_navColor = on;
-    ++g_revision;
-    Q_EMIT events().themeChanged(g_revision);
-    return true;
-}
-
 static bool validFontName(const QString &s) {
     return s.size() <= 160 && !s.contains(QLatin1Char('"')) && !s.contains(QLatin1Char('\\')) &&
            !s.contains(QLatin1Char(';')) && !s.contains(QLatin1Char('{')) && !s.contains(QLatin1Char('}')) &&
@@ -325,14 +301,6 @@ Typography typographyPreference() {
     bool ok = false; const int points = v[2].toInt(&ok);
     return ok && points >= 8 && points <= 14 ? Typography{v[0], v[1], points} : Typography{};
 }
-bool saveTypography(const Typography &v) {
-    if (!validFontName(v.family) || !validFontName(v.numericFamily) || v.points < 8 || v.points > 14) return false;
-    auto s = settings(); s.setValue(QStringLiteral("ui/typography/v1"), QStringList{v.family,v.numericFamily,QString::number(v.points)});
-    s.sync(); return s.status() == QSettings::NoError;
-}
-
-QString accentPreference() { return g_accent; }
-
 static QString mix(const QColor &x, const QColor &y, double t);
 /// `colors` with the preferred accent in place of its own. The accent is darkened or lightened until it is
 /// readable on this palette's surfaces; one that cannot be leaves the palette as it is.
@@ -347,8 +315,6 @@ static QStringList withAccent(const QStringList &colors) {
     out[12] = readable->at(12);
     return out;
 }
-
-static bool knownPalette(const QString &id) { return !lookupPalette(id).isEmpty(); }
 
 static bool setTokens(const QString &id, const QStringList &colors) {
     // Validate the entire palette before modifying any stable token storage.
@@ -373,7 +339,6 @@ static bool setTokens(const QString &id, const QStringList &colors) {
 void load() {
     g_typography = typographyPreference();
     g_compact = settings().value(QStringLiteral("ui/compact_density"), false).toBool();
-    g_navColor = settings().value(QStringLiteral("ui/nav_icon_colors"), false).toBool();
     const QString accent = settings().value(QStringLiteral("ui/accent")).toString();
     g_accent = validPaletteColor(accent) ? accent : QString();
     const QString want = settings().value(QStringLiteral("theme")).toString();
@@ -384,7 +349,6 @@ void load() {
 
 ThemeEvents &events() { static ThemeEvents bus; return bus; }
 quint64 revision() { return g_revision; }
-qint64 lastLiveRefreshNanos() { return g_lastLiveRefreshNanos; }
 void bindPresentation(QObject *owner, std::function<void()> refresh) {
     if (!owner || !refresh) return;
     // Connect before the initial refresh, with receiver lifetime and no retained widget list.
@@ -393,17 +357,8 @@ void bindPresentation(QObject *owner, std::function<void()> refresh) {
     refresh();
 }
 
-bool saveTheme(const QString &id) {
-    if (!knownPalette(id)) return false;
-    QSettings s = settings();
-    s.setValue(QStringLiteral("theme"), id);
-    s.sync();
-    return s.status() == QSettings::NoError;
-}
-
-void setRestartGuard(std::function<bool()> guard) { g_restartGuard = std::move(guard); }
 void requestRestart() {
-    if (g_restart || (g_restartGuard && !g_restartGuard())) return;
+    if (g_restart) return;
     g_restart = true;
     QCoreApplication::quit();
 }
@@ -444,38 +399,12 @@ QList<ContrastCheck> contrastChecks(const QStringList &colors) {
     return checks;
 }
 
-/// A fixed (not palette) profile colour, darkened in 10 % steps on a light palette until its dot reads
-/// at 3:1 against the profile button (BG2), the minimum for a non-text mark. Dark palettes keep it as is.
-static QString legible(const char *hex) {
-    QColor c(QString::fromLatin1(hex));
-    const double bg = luminance(QColor(QString::fromLatin1(BG2)));
-    for (int i = 0; i < 20 && bg > luminance(c) && (bg + 0.05) / (luminance(c) + 0.05) < 3.0; ++i)
-        c = QColor::fromRgbF(float(c.redF() * 0.9), float(c.greenF() * 0.9), float(c.blueF() * 0.9));
-    return c.name();
-}
-
-QString profileAccent(const QString &p) {
-    // Do not retain QString copies of theme tokens across palette revisions.
-    if (p == QLatin1String("low-power") || p == QLatin1String("quiet")) return QString::fromLatin1(INFO);
-    if (p == QLatin1String("cool")) return legible("#7cc6bd");
-    if (p == QLatin1String("balanced")) return QString::fromLatin1(FG);
-    if (p == QLatin1String("balanced-performance")) return QString::fromLatin1(WARN);
-    if (p == QLatin1String("performance")) return QString::fromLatin1(DANGER);
-    if (p == QLatin1String("max-power")) return legible("#e070b0");
-    if (p == QLatin1String("custom")) return QString::fromLatin1(PURPLE);
-    return QString::fromLatin1(MUTED);
-}
 
 QString rgba(const char *hex, double alpha) {
     const QColor c(QString::fromLatin1(hex));
     return QStringLiteral("rgba(%1, %2, %3, %4)").arg(c.red()).arg(c.green()).arg(c.blue()).arg(alpha, 0, 'f', 2);
 }
 
-QString banner(const char *color, const QString &selector) {
-    const QString body = QStringLiteral("background: %1; border: 1px solid %2; border-radius: %3px; color: %4;")
-                             .arg(rgba(color, 0.08), rgba(color, 0.34)).arg(RADIUS - 1).arg(FG);
-    return selector.isEmpty() ? body : selector + QStringLiteral(" { ") + body + QStringLiteral(" }");
-}
 
 // Contrast-aware labels are necessary for light themes and high-chroma accent colours.
 static QColor textOnAccent() {
@@ -1061,10 +990,7 @@ void applyBase(QApplication &app) {
 static bool applyPaletteSnapshot(QApplication &app, const QString &id, const QStringList &colors) {
     if (QThread::currentThread() != app.thread() || g_refreshing) return false;
     // Compare the actual values too: a custom edit or a Plasma update keeps its ID.
-    if (g_sheetCurrent && id == g_current && colors == g_activeColors) {
-        g_lastLiveRefreshNanos = 0;
-        return true;
-    }
+    if (g_sheetCurrent && id == g_current && colors == g_activeColors) return true;
     if (!setTokens(id, colors)) return false;
     const QScopedValueRollback<bool> refreshing(g_refreshing, true);
     QElapsedTimer timer;
@@ -1079,7 +1005,6 @@ static bool applyPaletteSnapshot(QApplication &app, const QString &id, const QSt
     // their own binding only need a repaint of the visible window tree.
     for (QWidget *window : QApplication::topLevelWidgets())
         if (window->isVisible()) window->update();
-    g_lastLiveRefreshNanos = timer.nsecsElapsed();
     if (qEnvironmentVariableIsSet("NVCURVE_THEME_TIMING"))
         qInfo("Theme refresh (ms): palette=%lld sheet=%lld bindings=%lld",
               paletteMs, sheetMs - paletteMs, timer.elapsed() - sheetMs);
@@ -1161,21 +1086,15 @@ void applySheet(QApplication &app) {
     }
 }
 
-bool applyLivePalette(QApplication &app, const QString &id) {
+bool applyLivePreference(QApplication &app, const QString &id) {
     if (QThread::currentThread() != app.thread() || g_refreshing) return false;
-    return applyPaletteSnapshot(app, id, lookupPalette(id));
-}
-
-static bool persistAndApply(QApplication &app, const QString &id, const QStringList &colors, bool replaceCustom) {
-    if (QThread::currentThread() != app.thread() || g_refreshing || !validCustomPalette(colors)) return false;
-    // Commit both custom colors and selection in the same atomic INI sync. Do not
-    // change the live palette if the preference cannot be persisted.
+    const QStringList colors = lookupPalette(id);
+    if (!validCustomPalette(colors)) return false;
+    // Do not change the live palette if the preference cannot be persisted.
     auto s = settings();
     s.setAtomicSyncRequired(true);
     QElapsedTimer timer;
     timer.start();
-    if (replaceCustom && s.value(QStringLiteral("customTheme/colors")).toStringList() != colors)
-        s.setValue(QStringLiteral("customTheme/colors"), colors);
     if (s.value(QStringLiteral("theme")).toString() != id)
         s.setValue(QStringLiteral("theme"), id);
     s.sync();
@@ -1183,28 +1102,6 @@ static bool persistAndApply(QApplication &app, const QString &id, const QStringL
         qInfo("Theme settings (ms): %lld", timer.elapsed());
     if (s.status() != QSettings::NoError) return false;
     return applyPaletteSnapshot(app, id, colors);
-}
-
-bool applyLivePreference(QApplication &app, const QString &id) {
-    if (QThread::currentThread() != app.thread() || g_refreshing) return false;
-    return persistAndApply(app, id, lookupPalette(id), false);
-}
-
-bool applyLiveCustomPreference(QApplication &app, const QStringList &colors) {
-    return persistAndApply(app, QStringLiteral("custom"), colors, true);
-}
-
-bool applyLiveAccent(QApplication &app, const QString &color) {
-    if (QThread::currentThread() != app.thread() || g_refreshing || (!color.isEmpty() && !validPaletteColor(color))) return false;
-    if (color == g_accent) return true;
-    auto s = settings();
-    if (color.isEmpty()) s.remove(QStringLiteral("ui/accent"));
-    else s.setValue(QStringLiteral("ui/accent"), color);
-    s.sync();
-    if (s.status() != QSettings::NoError) return false;
-    g_accent = color;
-    g_sheetCurrent = false;  // same palette, other tokens
-    return applyPaletteSnapshot(app, g_current, QStringList(g_activeColors));
 }
 
 namespace {

@@ -794,7 +794,7 @@ static int widget() {
     paint();
     CHECK(w.background() != key);
     key = w.background();
-    theme::saveColorNavIcons(!theme::colorNavIcons());  // any theme revision (isolated settings)
+    CHECK(theme::applyLivePreference(*qApp, QStringLiteral("gruvbox")));  // any theme revision (isolated settings)
     paint();
     CHECK(w.background() != key);
     key = w.background();

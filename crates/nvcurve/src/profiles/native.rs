@@ -172,10 +172,6 @@ pub fn rename_profile(dir: &str, old: &str, new: &str) -> bool {
     r.is_ok()
 }
 
-pub fn delete_profile(dir: &str, name: &str) -> bool {
-    profile_path(dir, name).is_some_and(|p| p.exists() && std::fs::remove_file(p).is_ok())
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -225,8 +221,6 @@ mod tests {
         assert_eq!(list_profiles(ds).len(), 1);
         assert!(rename_profile(ds, "My (OC)", "Daily"));
         assert_eq!(list_profiles(ds)[0].name, "Daily");
-        assert!(delete_profile(ds, "Daily"));
-        assert!(list_profiles(ds).is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

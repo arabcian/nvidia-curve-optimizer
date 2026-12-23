@@ -31,49 +31,53 @@ int main(int argc, char **argv) {
     CHECK(tmp.isValid());
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tmp.path());
     theme::load();
-    theme::setRestartGuard([] { return false; });
-    theme::requestRestart();
-    CHECK(!theme::restartRequested());
-    theme::setRestartGuard({});
-    CHECK(theme::saveCompactDensity(true));
-    CHECK(!theme::compactDensity());
-    theme::load(); CHECK(theme::compactDensity());
-    CHECK(theme::saveCompactDensity(false)); theme::load(); CHECK(!theme::compactDensity());
+    const auto put = [](const char *key, const QVariant &value) {
+        QSettings s(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("nvcurve-gui"), QStringLiteral("gui"));
+        s.setValue(QLatin1String(key), value);
+    };
+    // Preferences without a control in the window: read from gui.ini, bad values ignored.
+    const auto compact = [&] { theme::applySheet(app); return app.styleSheet().contains(QStringLiteral("QHeaderView::section { padding: 3px 5px; }")); };
+    CHECK(!compact());
+    put("ui/compact_density", true); CHECK(!compact());
+    theme::load(); CHECK(compact());
+    put("ui/compact_density", false); theme::load(); CHECK(!compact());
     CHECK(theme::typographyPreference().points == theme::FONT_PT);
-    CHECK(!theme::saveTypography({{}, {}, 100}));
-    CHECK(!theme::saveTypography({QStringLiteral("bad;family"), {}, 9}));
-    CHECK(theme::saveTypography({QStringLiteral("Missing font"), QStringLiteral("Missing fixed font"), 12}));
+    put("ui/typography/v1", QStringList{{}, {}, QStringLiteral("100")});
+    CHECK(theme::typographyPreference().points == theme::FONT_PT);
+    put("ui/typography/v1", QStringList{QStringLiteral("bad;family"), {}, QStringLiteral("10")});
+    CHECK(theme::typographyPreference().points == theme::FONT_PT);
+    put("ui/typography/v1", QStringList{QStringLiteral("Missing font"), QStringLiteral("Missing fixed font"), QStringLiteral("12")});
     CHECK(theme::typographyPreference().points == 12);
     CHECK(theme::typographyPreference().numericFamily == QStringLiteral("Missing fixed font"));
-    CHECK(theme::saveTypography({}));
-    CHECK(theme::saveTheme(QStringLiteral("oled-black"))); theme::load();
+    put("ui/typography/v1", QStringList{{}, {}, QString::number(theme::FONT_PT)});
+    put("theme", QStringLiteral("oled-black")); theme::load();
     CHECK(QByteArray(theme::BG0) == QByteArray("#000000"));
     const auto original = theme::paletteColors(QStringLiteral("graphite"));
     CHECK(original.size() == 19);
     auto custom = original;
     custom[8] = QStringLiteral("#aabbcc");
-    CHECK(!theme::saveCustomPalette({QStringLiteral("#ffffff")}));
-    CHECK(theme::saveCustomPalette(custom));
     auto malformed = custom;
-    malformed[8] += QLatin1Char('\n');
-    CHECK(!theme::validCustomPalette(malformed));
-    CHECK(!theme::saveCustomPalette(malformed));
+    for (const QString &bad : {custom[8] + QLatin1Char('\n'), QStringLiteral("#aabbc"), QStringLiteral("#aabbcg")}) {
+        malformed[8] = bad;
+        CHECK(!theme::validCustomPalette(malformed));
+        put("customTheme/colors", malformed);
+        CHECK(theme::paletteColors(QStringLiteral("custom")) == original);  // the fallback
+    }
+    put("customTheme/colors", QStringList{QStringLiteral("#ffffff")});
+    CHECK(theme::paletteColors(QStringLiteral("custom")) == original);
+    put("customTheme/colors", custom);
     CHECK(theme::paletteColors(QStringLiteral("custom")) == custom);
-    malformed[8] = QStringLiteral("#aabbc");
-    CHECK(!theme::saveCustomPalette(malformed));
-    malformed[8] = QStringLiteral("#aabbcg");
-    CHECK(!theme::saveCustomPalette(malformed));
-    CHECK(theme::saveTheme(QStringLiteral("custom")));
+    put("theme", QStringLiteral("custom"));
     theme::load();
     CHECK(theme::currentTheme() == QStringLiteral("custom"));
     CHECK(QByteArray(theme::FG) == QByteArray("#aabbcc"));
     CHECK(theme::paletteColors(QStringLiteral("custom")) == custom);
-    CHECK(theme::saveTheme(QStringLiteral("graphite")));
+    put("theme", QStringLiteral("graphite"));
     theme::load();
     CHECK(theme::paletteColors(theme::currentTheme()) == original);
     const char *const address = theme::FG;
     for (int i=0; i<20; ++i) {
-        CHECK(theme::saveTheme(i%2 ? QStringLiteral("graphite") : QStringLiteral("custom")));
+        put("theme", i%2 ? QStringLiteral("graphite") : QStringLiteral("custom"));
         theme::load(); CHECK(theme::FG == address);
         CHECK(QByteArray(theme::FG) == (i%2 ? original[8] : custom[8]).toLatin1());
     }
@@ -114,7 +118,7 @@ int main(int argc, char **argv) {
     int calls=0; int nestedRejected=0;
     theme::bindPresentation(&label,[&] {
         ++calls; theme::setSheet(&label,QStringLiteral("color:%1").arg(theme::WARN));
-        if(calls>1 && !theme::applyLivePalette(app,QStringLiteral("graphite"))) ++nestedRejected;
+        if(calls>1 && !theme::applyLivePreference(app,QStringLiteral("graphite"))) ++nestedRejected;
     });
     auto settingsBytes=[&] {
         QSettings s(QSettings::IniFormat,QSettings::UserScope,QStringLiteral("nvcurve-gui"),QStringLiteral("gui"));
@@ -124,19 +128,18 @@ int main(int argc, char **argv) {
     const quint64 initial=theme::revision();
     for (int i=0;i<20;++i) {
         const QString id=i%2?QStringLiteral("graphite"):QStringLiteral("pastel-mint-cream");
-        CHECK(theme::applyLivePalette(app,id)); app.processEvents();
-        CHECK(theme::profileAccent(QStringLiteral("performance"))==QString::fromLatin1(theme::DANGER));
-        CHECK(theme::profileAccent(QStringLiteral("quiet"))==QString::fromLatin1(theme::INFO));
+        CHECK(theme::applyLivePreference(app,id)); app.processEvents();
         CHECK(label.styleSheet()==QStringLiteral("color:%1").arg(theme::WARN));
         CHECK(draft.text()==QStringLiteral("unchanged") && draft.selectionStart()==1 && draft.selectedText()==QStringLiteral("nch"));
-        CHECK(theme::revision()==initial+quint64(i)+1 && theme::lastLiveRefreshNanos()>=0);
+        CHECK(theme::revision()==initial+quint64(i)+1);
     }
     CHECK(calls==21 && nestedRejected==20 && before==settingsBytes());
     int deletedCalls=0;
     auto *deleted=new QLabel;
     theme::bindPresentation(deleted,[&]{++deletedCalls;}); delete deleted;
-    CHECK(theme::applyLivePalette(app,QStringLiteral("oled-black")) && deletedCalls==1);
-    CHECK(!theme::applyLivePalette(app,QStringLiteral("not-a-theme")) && before==settingsBytes());
+    CHECK(theme::applyLivePreference(app,QStringLiteral("oled-black")) && deletedCalls==1);
+    const QByteArray oled=settingsBytes();
+    CHECK(!theme::applyLivePreference(app,QStringLiteral("not-a-theme")) && oled==settingsBytes());
     CHECK(!theme::restartRequested());
     // Normal-shell preference APIs use the same snapshot as the visible palette.
     QWidget bound;
@@ -157,9 +160,13 @@ int main(int argc, char **argv) {
     }
     CHECK(oldBinding==1 && newBinding==21);
     draft.undo(); CHECK(draft.text()==QStringLiteral("draft"));
-    CHECK(theme::applyLiveCustomPreference(app,custom));
+    CHECK(theme::applyLivePreference(app,QStringLiteral("custom")));
     CHECK(theme::currentTheme()==QStringLiteral("custom"));
     CHECK(theme::paletteColors(QStringLiteral("custom"))==custom);
+    const auto applyCustom = [&](const QStringList &colors) {
+        put("customTheme/colors", colors);
+        return theme::applyLivePreference(app, QStringLiteral("custom"));
+    };
     // Depth used to multiply StyleChange deliveries on each switch. Check
     // work, not wall time, so this also runs on slow CI hosts.
     {
@@ -172,20 +179,20 @@ int main(int argc, char **argv) {
         app.processEvents();
         leaf.changes = 0;
         const auto previous = theme::revision();
-        CHECK(theme::applyLiveCustomPreference(app, custom));
+        CHECK(applyCustom(custom));
         CHECK(leaf.changes == 0 && theme::revision() == previous);
         auto edited = custom;
         edited[8] = QStringLiteral("#fedcba");
-        CHECK(theme::applyLiveCustomPreference(app, edited));
+        CHECK(applyCustom(edited));
         app.processEvents();
         CHECK(theme::revision() == previous + 1);
         CHECK(leaf.changes > 0 && leaf.changes <= 4);
         CHECK(leaf.palette().windowText().color() == QColor(edited[8]));
-        CHECK(theme::applyLiveCustomPreference(app, custom));
+        CHECK(applyCustom(custom));
         CHECK(leaf.palette().windowText().color() == QColor(custom[8]));
     }
     const auto committed=settingsBytes(); const auto committedRevision=theme::revision();
-    CHECK(!theme::applyLiveCustomPreference(app,malformed));
+    CHECK(!applyCustom(malformed)); put("customTheme/colors", custom);
     CHECK(!theme::applyLivePreference(app,QStringLiteral("not-a-theme")));
     CHECK(settingsBytes()==committed && theme::revision()==committedRevision);
     CHECK(theme::currentTheme()==QStringLiteral("custom") && QByteArray(theme::FG)==custom[8].toLatin1());
@@ -193,19 +200,17 @@ int main(int argc, char **argv) {
 
     // An accent of the user's own: laid over every palette, readable on each, and gone without a trace.
     {
-        CHECK(theme::applyLivePreference(app, QStringLiteral("graphite")) && theme::accentPreference().isEmpty());
-        const auto before = settingsBytes(); const auto start = theme::revision();
-        for (const char *bad : {"red", "#12345", "#12345g", "#112233;"}) CHECK(!theme::applyLiveAccent(app, QString::fromLatin1(bad)));
-        CHECK(settingsBytes() == before && theme::revision() == start);
+        CHECK(theme::applyLivePreference(app, QStringLiteral("graphite")));
+        const auto accent = [&](const QString &color) { put("ui/accent", color); theme::load(); };
+        for (const char *bad : {"red", "#12345", "#12345g", "#112233;"}) { accent(QString::fromLatin1(bad)); CHECK(theme::ACCENT == original[11]); }
         const QString gold = QStringLiteral("#e0b968");
-        CHECK(theme::applyLiveAccent(app, gold) && theme::revision() == start + 1);
-        CHECK(theme::ACCENT == gold && theme::currentTheme() == QStringLiteral("graphite") && theme::accentPreference() == gold);
+        accent(gold);
+        CHECK(theme::ACCENT == gold && theme::currentTheme() == QStringLiteral("graphite"));
         CHECK(QByteArray(theme::FG) == original[8].toLatin1() && theme::paletteColors(QStringLiteral("graphite")) == original);
-        CHECK(theme::applyLiveAccent(app, gold) && theme::revision() == start + 1);  // nothing to do
         int own = 0;
         for (const auto &entry : theme::themes()) {
             const auto raw = theme::paletteColors(entry.first);
-            CHECK(theme::saveTheme(entry.first)); theme::load();
+            put("theme", entry.first); theme::load();
             CHECK(theme::currentTheme() == entry.first);
             for (const char *surface : {theme::BG0, theme::BG1, theme::BG2, theme::BG3, theme::BG4, theme::WELL})
                 CHECK(theme::contrastRatio(QColor(theme::ACCENT), QColor(surface)) >= 4.5);
@@ -213,10 +218,10 @@ int main(int argc, char **argv) {
             if (theme::ACCENT == raw[11]) ++own;
         }
         CHECK(own <= 1);  // the custom palette of this test may have no room for it
-        CHECK(theme::saveTheme(QStringLiteral("graphite"))); theme::load();
-        CHECK(theme::ACCENT == gold && theme::applyLiveAccent(app, QString()));
+        put("theme", QStringLiteral("graphite")); theme::load();
+        CHECK(theme::ACCENT == gold);
+        accent(QString());
         CHECK(theme::ACCENT == original[11] && theme::ACCENT_SOFT == original[12]);
-        CHECK(!settingsBytes().contains("accent"));
     }
 
     const QString configDir = tmp.filePath(QStringLiteral("config"));

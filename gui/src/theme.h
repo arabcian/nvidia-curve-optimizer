@@ -35,35 +35,18 @@ inline constexpr int CONTROL_H = 24;
 /// Type scale (points at the default 9 pt; the typography preference scales both).
 inline constexpr int SECTION_PT = 10, SMALL_PT = 8;
 
-/// Per-profile colour, after the Legion power-button LED: Quiet/Power Saver
-/// blue, Balanced white, Performance red, Custom purple (Extreme: magenta).
-QString profileAccent(const QString &profile);
-
 /// Premade palettes: (id, display name), in menu order.
 QList<QPair<QString, QString>> themes();
 QString currentTheme();
 /// Three-colour preview for the theme combobox; no theme changes or I/O.
 QIcon themePreviewIcon(const QString &id);
-/// Density is a startup presentation preference; no hardware state changes.
-bool compactDensity();
-bool saveCompactDensity(bool compact);
-/// Navigation icons: per-page colours, or one neutral stroke (default).
-/// Saving refreshes bound icons in place; no hardware state changes.
-bool colorNavIcons();
-bool saveColorNavIcons(bool on);
-/// Accent colour used instead of the palette's own, with every palette ("#rrggbb"; empty: the palette's own).
-/// Saved and applied in place; adjusted per palette until it is readable there.
-QString accentPreference();
-bool applyLiveAccent(QApplication &app, const QString &color);
 struct Typography { QString family, numericFamily; int points = FONT_PT; };
 /// Titles of pages, cards and groups: the accent, which every palette keeps readable on its
 /// surfaces. Light palettes keep the text colour.
 const char *heading();
 Typography typographyPreference();
-bool saveTypography(const Typography &value);
 /// Reads the saved choice (~/.config/nvcurve-gui/gui.ini) and sets the tokens.
 void load();
-bool saveTheme(const QString &id);
 QStringList paletteColors(const QString &id);
 QStringList paletteTokenNames();
 struct ContrastCheck { QString role, foreground, background; double ratio, target; bool exempt = false; };
@@ -75,16 +58,11 @@ bool validPaletteColor(const QString &color);
 bool validCustomPalette(const QStringList &colors);
 /// Draft-only correction of the audited opaque token pairs; no settings or hardware writes.
 std::optional<QStringList> repairPaletteContrast(const QStringList &colors);
-bool saveCustomPalette(const QStringList &colors);
 /// Quit, then start again in place with the window open (main() does the exec).
-void setRestartGuard(std::function<bool()> guard);
 void requestRestart();
 bool restartRequested();
 /// "rgba(r, g, b, a)" of a theme colour — tints for banners and selections.
 QString rgba(const char *hex, double alpha);
-/// Callout frame: a faint wash of `color` with a matching hairline. `selector`
-/// scopes it (e.g. "#tuneBanner") so child labels keep their own look.
-QString banner(const char *color, const QString &selector = QString());
 class ThemeEvents : public QObject {
     Q_OBJECT
 Q_SIGNALS:
@@ -95,14 +73,9 @@ quint64 revision();
 /// Presentation-only refresh bound to the receiver lifetime. Register once at
 /// construction; callbacks must not read hardware, mutate drafts or persist settings.
 void bindPresentation(QObject *owner, std::function<void()> refresh);
-qint64 lastLiveRefreshNanos();
-/// In-memory live change for migrated workspaces, not a persistent preference.
-/// Callers must refresh cached semantic icons/brushes/local styles on the signal.
-bool applyLivePalette(QApplication &app, const QString &id);
 /// Persist the selected palette and apply the same validated snapshot in-place.
 /// An invalid palette or failed settings sync leaves the running theme unchanged.
 bool applyLivePreference(QApplication &app, const QString &id);
-bool applyLiveCustomPreference(QApplication &app, const QStringList &colors);
 /// Replaceable presentation-only stylesheet binding; one callback per widget.
 /// Capture immutable state by value, or read current presentation state at refresh.
 void setLiveSheet(QWidget *widget, std::function<QString()> render);

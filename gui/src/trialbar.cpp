@@ -32,15 +32,13 @@ static QSettings guiIni() {
                      QSettings::IniFormat);
 }
 
-TrialBar::TrialBar(const QString &key, Mode mode, QWidget *parent) : QFrame(parent), key_(key) {
+TrialBar::TrialBar(const QString &key, QWidget *parent) : QFrame(parent), key_(key) {
     setObjectName("trialBar");
     auto *h = new QHBoxLayout(this);
     h->setContentsMargins(6, 2, 6, 2);
     on_ = new QCheckBox(tr("Trial apply"));
     on_->setToolTip(tr("After every successful apply, revert to stock in %1 s unless you press Keep.\n"
                                    "For testing a new curve: if the screen glitches or a game hangs, just wait.").arg(TRIAL_SECONDS));
-    if (mode == Mode::Helper)
-        on_->setToolTip(tr("The helper restores the previous curve when the trial expires unless you press Keep."));
     on_->setChecked(guiIni().value(key_, false).toBool());
     connect(on_, &QCheckBox::toggled, this, [this](bool value) {
         guiIni().setValue(key_, value);
@@ -83,46 +81,13 @@ void TrialBar::arm(std::function<void()> revert) {
     operations::notifyChanged();
 }
 
-void TrialBar::offerManaged(qint64 deadlineMs, std::function<void(Decision)> decide) {
-    deadlineMs_ = deadlineMs;
-    decide_ = std::move(decide);
-    theme::setLiveSheet(text_, [] { return QStringLiteral("color:%1;font-weight:700;").arg(theme::WARN); });
-    keep_->show();
-    revert_->show();
-    timer_->start();
-    operations::notifyChanged();
-    updateCountdown();
-}
-
-void TrialBar::showManagedResult(const QString &text, bool ok) {
-    theme::setLiveSheet(text_, [ok] { return QStringLiteral("color:%1;").arg(ok ? theme::OK : theme::WARN); });
-    text_->setText(text);
-}
-
 void TrialBar::updateCountdown() {
-    if (!decide_) {
-        // Measured against the deadline, not counted per tick: a frozen GUI or a suspend that skips
-        // ticks reverts on the first tick afterwards instead of extending the trial.
-        const qint64 now = deadlineMs_ < 0 ? -1 : nowMs();
-        const qint64 remaining = now < 0 ? qint64(--left_) * 1000 : deadlineMs_ - now;
-        if (remaining <= 0) { finish(false); return; }
-        text_->setText(tr("Testing — back to stock in %1 s unless you keep it.").arg((remaining + 999) / 1000));
-        return;
-    }
-    const qint64 now = nowMs();
-    if (now < 0) {
-        text_->setText(tr("Trial active. The helper will restore the previous curve at expiry."));
-        return;
-    }
-    const qint64 remaining = deadlineMs_ - now;
-    if (remaining <= 0) {
-        auto decide = std::exchange(decide_, {});
-        endCountdown();
-        text_->setText(tr("Trial expired. Checking restoration…"));
-        decide(Decision::Expired);
-        return;
-    }
-    text_->setText(tr("Testing — previous curve restored in %1 s unless you keep it.").arg((remaining + 999) / 1000));
+    // Measured against the deadline, not counted per tick: a frozen GUI or a suspend that skips
+    // ticks reverts on the first tick afterwards instead of extending the trial.
+    const qint64 now = deadlineMs_ < 0 ? -1 : nowMs();
+    const qint64 remaining = now < 0 ? qint64(--left_) * 1000 : deadlineMs_ - now;
+    if (remaining <= 0) { finish(false); return; }
+    text_->setText(tr("Testing — back to stock in %1 s unless you keep it.").arg((remaining + 999) / 1000));
 }
 
 void TrialBar::endCountdown() {
@@ -134,7 +99,6 @@ void TrialBar::endCountdown() {
 
 void TrialBar::cancel() {
     if (!running()) return;
-    decide_ = {};
     revertFn_ = {};
     endCountdown();
     text_->clear();
@@ -142,15 +106,8 @@ void TrialBar::cancel() {
 
 void TrialBar::finish(bool keep) {
     if (!running()) return;  // one decision per trial: Keep, Revert, untick and expiry cannot both run
-    auto decide = std::exchange(decide_, {});
     auto fn = std::exchange(revertFn_, {});
     endCountdown();
-    if (decide) {
-        text_->setText(keep ? tr("Keep requested; see the curve panel for the result.")
-                            : tr("Revert requested; see the curve panel for the result."));
-        decide(keep ? Decision::Keep : Decision::Revert);
-        return;
-    }
     if (keep) {
         theme::setLiveSheet(text_, [] { return QStringLiteral("color:%1;").arg(theme::OK); });
         text_->setText(tr("Kept.")); return;

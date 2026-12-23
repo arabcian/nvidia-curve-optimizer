@@ -1405,10 +1405,6 @@ For testing a new curve: if the screen glitches or a game hangs, just wait.</sou
 Yeni bir eğriyi denerken ekran bozulursa veya oyun donarsa sürenin dolmasını bekleyin.</translation>
         </message>
         <message>
-            <source>The helper restores the previous curve when the trial expires unless you press Keep.</source>
-            <translation>Koru düğmesine basmazsanız deneme süresi dolduğunda yardımcı program önceki eğriyi geri yükler.</translation>
-        </message>
-        <message>
             <source>Keep</source>
             <translation>Koru</translation>
         </message>
@@ -1419,22 +1415,6 @@ Yeni bir eğriyi denerken ekran bozulursa veya oyun donarsa sürenin dolmasını
         <message>
             <source>Testing — back to stock in %1 s unless you keep it.</source>
             <translation>Test ediliyor — korumazsanız %1 sn içinde stok değerlere dönüş istenecek.</translation>
-        </message>
-        <message>
-            <source>Trial active. The helper will restore the previous curve at expiry.</source>
-            <translation>Deneme sürüyor. Süre dolduğunda yardımcı program önceki eğriyi geri yükleyecek.</translation>
-        </message>
-        <message>
-            <source>Trial expired. Checking restoration…</source>
-            <translation>Deneme süresi doldu. Geri yükleme denetleniyor…</translation>
-        </message>
-        <message>
-            <source>Testing — previous curve restored in %1 s unless you keep it.</source>
-            <translation>Deneme sürüyor. Eğriyi korumazsanız %1 sn sonra önceki eğri geri yüklenecek.</translation>
-        </message>
-        <message>
-            <source>Keep requested; see the curve panel for the result.</source>
-            <translation>Eğrinin korunması istendi. Sonuç için eğri paneline bakın.</translation>
         </message>
         <message>
             <source>Revert requested; see the curve panel for the result.</source>
@@ -1538,25 +1518,6 @@ Yeni bir eğriyi denerken ekran bozulursa veya oyun donarsa sürenin dolmasını
         <message>
             <source>Validator marker (0/1)</source>
             <translation>Doğrulayıcı işareti (0/1)</translation>
-        </message>
-    </context>
-    <context>
-        <name>curvevalues</name>
-        <message>
-            <source>All cores: %1</source>
-            <translation>Tüm çekirdekler: %1</translation>
-        </message>
-        <message>
-            <source>CCD%1 CCX%2 core %3: %4</source>
-            <translation>CCD%1 CCX%2 çekirdek %3: %4</translation>
-        </message>
-        <message>
-            <source>CCD%1 core %2: %3</source>
-            <translation>CCD%1 çekirdek %2: %3</translation>
-        </message>
-        <message>
-            <source>V/F curve: %1 points (%2 to %3), offsets %4 to %5 MHz</source>
-            <translation>V/F eğrisi: %1 nokta (%2 - %3), ofsetler %4 - %5 MHz</translation>
         </message>
     </context>
     <context>

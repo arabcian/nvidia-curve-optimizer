@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     TrialBar::setClockForTest([] { return fakeNow; });
 
-    // 01 stock mode: unticking during a trial reverts exactly once; it is not a Keep.
+    // 01: unticking during a trial reverts exactly once; it is not a Keep.
     {
         TrialBar bar(QStringLiteral("test/stock"));
         auto *box = bar.findChild<QCheckBox *>();
@@ -36,18 +36,6 @@ int main(int argc, char **argv) {
         CHECK(reverts == 1);
         fakeNow += 60'000; tick(bar);
         CHECK(reverts == 1);
-    }
-    // 01 helper mode: unticking requests Revert, once.
-    {
-        TrialBar bar(QStringLiteral("test/helper"), TrialBar::Mode::Helper);
-        auto *box = bar.findChild<QCheckBox *>();
-        box->setChecked(true);
-        QList<TrialBar::Decision> got;
-        bar.offerManaged(fakeNow + 30'000, [&](TrialBar::Decision d) { got << d; });
-        box->setChecked(false);
-        CHECK(got.size() == 1 && got.first() == TrialBar::Decision::Revert);
-        fakeNow += 60'000; tick(bar);
-        CHECK(got.size() == 1);
     }
     // 01 Keep and time-out racing: only one decision is processed.
     {

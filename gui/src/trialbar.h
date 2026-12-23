@@ -1,5 +1,5 @@
 #pragma once
-// Trial controls for Intel and NVIDIA stock resets and for the Ryzen helper deadline.
+// Trial controls: back to stock unless the new setting is kept.
 #include <QFrame>
 #include <functional>
 
@@ -12,18 +12,13 @@ class TrialBar : public QFrame {
     Q_OBJECT
 public:
     /// `key`: gui.ini key for the "Trial apply" tick (e.g. "nvidia/trial").
-    enum class Mode { Stock, Helper };
-    enum class Decision { Keep, Revert, Expired };
-    explicit TrialBar(const QString &key, Mode mode = Mode::Stock, QWidget *parent = nullptr);
+    explicit TrialBar(const QString &key, QWidget *parent = nullptr);
     bool wanted() const;
     bool running() const;
     /// Starts the countdown if trial apply is ticked; `revert` runs on time-out or "Revert now".
     void offer(std::function<void()> revert);
     /// Starts the countdown whether or not the tick is set (a revert that failed is tried again).
     void arm(std::function<void()> revert);
-    /// Displays a helper-owned deadline. Expiry requests its result.
-    void offerManaged(qint64 deadlineMs, std::function<void(Decision)> decide);
-    void showManagedResult(const QString &text, bool ok);
     /// The tab applied or reset something else meanwhile: the trial is over (no revert).
     void cancel();
     /// Monotonic milliseconds including suspend (CLOCK_BOOTTIME). Tests replace it with a fake clock.
@@ -40,7 +35,6 @@ private:
     QPushButton *keep_, *revert_;
     QTimer *timer_;
     int left_ = 0;  // fallback countdown when CLOCK_BOOTTIME is unavailable
-    qint64 deadlineMs_ = 0;  // both modes: CLOCK_BOOTTIME, so a stalled GUI or a suspend cannot stretch the trial
-    std::function<void(Decision)> decide_;
+    qint64 deadlineMs_ = 0;  // CLOCK_BOOTTIME, so a stalled GUI or a suspend cannot stretch the trial
     std::function<void()> revertFn_;
 };

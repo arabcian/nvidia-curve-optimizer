@@ -1,6 +1,5 @@
 #pragma once
 // Owner-local evidence only. Never used to authorize writes or restore.
-#include "tunereceipt.h"
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -59,22 +58,5 @@ inline bool store(const QString &path, const QJsonObject &record, bool replace) 
     const auto bytes = encode(*a);
     QSaveFile f(path);
     return f.open(QIODevice::WriteOnly) && f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) && f.write(bytes) == bytes.size() && f.commit();
-}
-inline tunereceipt::Status status(const QJsonObject &o) {
-    using tunereceipt::Evidence;
-    return tunereceipt::classify(Evidence{o.value("ok").isBool(), o.value("ok").toBool(), o.value("skipped").isString(),
-        o.value("written").toInteger(-1), o.contains("refused") ? o.value("refused").toInteger(-1) : 0, o.value("readback_expected").toInteger(-1),
-        o.value("readback_matched").toInteger(-1), o.value("readback_missing").toInteger(-1), o.value("mismatch_count").toInteger(-1)});
-}
-// Retain only structured fields, not helper stderr, command lines, paths or raw replies.
-inline QJsonObject receipt(const QJsonObject &o) {
-    QJsonObject out;
-    for (const auto *key : {"key","value","ok","written","refused","readback_expected","readback_matched","readback_missing","mismatch_count","restored","deferred","policy_skipped"}) {
-        const auto v = o.value(QLatin1String(key));
-        if (v.isBool() || v.isDouble() || (v.isString() && v.toString().size() <= 4096)) out.insert(QLatin1String(key),v);
-    }
-    if (o.value("skipped").isString()) out.insert("skipped",QStringLiteral("reported"));
-    if (o.value("errors").isArray()) out.insert("error_count",o.value("errors").toArray().size());
-    return out;
 }
 }

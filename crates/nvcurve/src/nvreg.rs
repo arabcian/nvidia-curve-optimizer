@@ -413,36 +413,6 @@ pub fn set(values: &Map<String, Value>) -> Result<usize, String> {
     Ok(n)
 }
 
-/// The managed options found in a saved copy of nvcurve's file, validated one by one: (name, canonical value).
-/// Everything else in the text — other modules, unknown or invalid options, `install` / `alias` /
-/// `blacklist` lines — is dropped. A later occurrence of an option replaces the earlier one.
-pub fn parse_saved(text: &str) -> Map<String, Value> {
-    parse_saved_with_catalog(text, &[])
-}
-
-fn parse_saved_with_catalog(text: &str, catalog: &[Discovered]) -> Map<String, Value> {
-    let mut out = Map::new();
-    for (module, key, raw) in modprobe_options(text) {
-        let value = if let Some(p) = find(&key).filter(|p| p.module == module) {
-            validate(p, &raw)
-        } else if let Some(p) = unique(catalog, &key).filter(|p| p.module == module) {
-            validate_dynamic(p, &raw)
-        } else {
-            continue;
-        };
-        if let Ok(value) = value { out.insert(key, json!(value)); }
-    }
-    out
-}
-
-/// Rebuilds nvcurve's file from the options of a saved copy that pass validation.
-/// Returns how many were written; with none, the current file is left as it is.
-pub fn restore_from(text: &str) -> Result<usize, String> {
-    let values = parse_saved_with_catalog(text, &discover());
-    if values.is_empty() { return Ok(0); }
-    set(&values)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -492,15 +462,6 @@ mod tests {
         assert_eq!(validate_dynamic(unique(&catalog,"Flag").unwrap(),"Y").unwrap(),"1");
     }
     #[test]
-    fn restore_reads_continuations_and_quoted_dynamic_values() {
-        let catalog = parse_modinfo("nvidia", "NVreg_Test:(uint)");
-        let options = "options nvidia NVreg_EnableMSI=Y \\\n NVreg_Test=\"0x2\"";
-        let parsed = parse_saved_with_catalog(options, &catalog);
-        assert_eq!(parsed["NVreg_Test"], "2");
-        assert_eq!(parsed["NVreg_EnableMSI"], "1");
-    }
-
-    #[test]
     fn validation() {
         let d = find("NVreg_DynamicPowerManagement").unwrap();
         assert_eq!(validate(d, "2").unwrap(), "0x02");
@@ -527,15 +488,5 @@ mod tests {
         for bad in [r#"{}"#, r#"{"modeset":"0"}"#, r#"{"modeset":{"to":"0"}}"#, r#"{"modeset":{"from":"1","to":0}}"#] {
             assert!(merge_changes(saved.clone(), &serde_json::from_str(bad).unwrap()).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn saved_file_is_reduced_to_managed_options() {
-        let m = parse_saved("# x\noptions nvidia NVreg_DynamicPowerManagement=0x02 NVreg_Bogus=1 NVreg_EnableMSI=7\n\
-                             install nvidia /bin/sh -c 'id > /tmp/x'\noptions nvidia-drm modeset=1\n\
-                             options loop max_loop=64\noptions nvidia modeset=1\nalias foo nvidia\n");
-        assert_eq!(m.len(), 2);
-        assert_eq!(m["NVreg_DynamicPowerManagement"], "0x02");
-        assert_eq!(m["modeset"], "1");
     }
 }

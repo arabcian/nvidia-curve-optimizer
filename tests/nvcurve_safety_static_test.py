@@ -21,7 +21,7 @@ class Invariants(unittest.TestCase):
         self.assertIn('pub fn nvml_index(index: usize) -> Result<u32, String>',g)
         self.assertIn('capture()? != ml',g)
         self.assertNotIn('nv.handle(i as u32)',g)
-        body=a[a.index('pub fn apply_profile_checked('):a.index('pub fn apply_with_retry(')]
+        body=a[a.index('pub fn apply_profile_checked('):a.index('pub const AUTOLOAD_WRITE_FAILED')]
         self.assertLess(body.index('if gpu::require_profile_target(gpu_index)? != idx'),body.index('vfcurve::write_prepared_offsets(g, &changes'))
         self.assertNotIn('gpu_index as u32',a)
         self.assertNotIn('gpu_index as u32',ops)
@@ -75,7 +75,6 @@ class Invariants(unittest.TestCase):
         app=src('crates/nvcurve/src/profiles/apply.rs'); root=src('crates/nvcurve/src/bin/nvcurve-root-helper.rs')
         self.assertIn('ops::apply_profile_verified(a.gpu(), n, cfg, 1)',cli)
         self.assertIn('let out = apply_profile(gpu_index, name, cfg)?;',ops)
-        self.assertIn('match crate::ops::apply_profile_verified(gpu_index, name, cfg, 1)',app)
         self.assertIn('ops::apply_profile_verified(gpu, name, &config(), 3)',root)
         self.assertNotIn('vfcurve::reset_all_offsets(g, false);\n    if rc != 0 { return Err(format!("Reset failed',ops)
         self.assertNotIn('std::thread::sleep(',app)
@@ -98,7 +97,7 @@ class Invariants(unittest.TestCase):
 
     def test_scene_switch_touches_only_what_the_profile_sets(self):
         a=src('crates/nvcurve/src/profiles/apply.rs')
-        body=a[a.index('pub fn apply_profile('):a.index('pub fn apply_with_retry(')]
+        body=a[a.index('pub fn apply_profile('):a.index('pub const AUTOLOAD_WRITE_FAILED')]
         # No VRAM-lock reset and no NVML power-limit default on an apply that does not ask for them.
         self.assertNotIn('reset_mem_locked_clocks',body)
         self.assertNotIn('.or(power.default_power_limit_w)',body)

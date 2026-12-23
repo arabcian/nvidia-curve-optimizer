@@ -4,19 +4,8 @@ use crate::nvapi::{fid, nvcall, Gpu, VOLT_SIZE};
 use crate::nvml;
 use crate::types::{now_secs, MonitoringSample};
 
-pub fn init_nvml() -> bool { nvml::ready().is_ok() }
-
 pub fn shutdown_nvml() {
     if let Some(n) = nvml::get() { n.shutdown(); }
-}
-
-pub fn get_driver_version() -> Option<String> {
-    nvml::ready().ok()?.driver_version().ok()
-}
-
-pub fn get_vram_total(gpu_index: u32) -> Option<u64> {
-    let n = nvml::ready().ok()?;
-    Some(n.memory(n.handle(gpu_index).ok()?).ok()?.total)
 }
 
 /// Current core voltage in µV.

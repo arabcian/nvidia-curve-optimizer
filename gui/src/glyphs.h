@@ -5,7 +5,6 @@
 #include "theme.h"
 
 #include <QAbstractButton>
-#include <QComboBox>
 #include <QEvent>
 #include <QGroupBox>
 #include <QHash>
@@ -17,8 +16,6 @@
 #include <QPixmap>
 #include <QStyle>
 #include <QStyleOptionGroupBox>
-#include <QTreeWidgetItem>
-#include <QTabWidget>
 
 #include <algorithm>
 #include <initializer_list>
@@ -369,32 +366,15 @@ inline void paint(QPainter &p, const QRectF &box, const QString &name, bool enab
     paint(p, box, name, enabled ? ink(name) : QColor(QLatin1String(theme::MUTED)));
 }
 
-/// The picture on a rounded tile washed in its own colour.
-inline void paintTile(QPainter &p, const QRectF &box, const QString &name) {
-    const auto wash = [c = ink(name)](int alpha) { return QColor(c.red(), c.green(), c.blue(), alpha); };
-    p.save();
-    p.setRenderHint(QPainter::Antialiasing);
-    QLinearGradient face(box.topLeft(), box.bottomLeft());
-    face.setColorAt(0, wash(64));
-    face.setColorAt(1, wash(22));
-    p.setPen(QPen(wash(90), 1));
-    p.setBrush(face);
-    const double radius = box.width() * 0.26, inset = box.width() * 0.2;
-    p.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
-    p.restore();
-    paint(p, box.adjusted(inset, inset, -inset, -inset), name);
-}
-
 // Paints at the size and in the palette of the moment, so an icon set once follows theme and scale.
 class Engine final : public QIconEngine {
 public:
-    enum Look { Plain, Tile, OnAccent };
+    enum Look { Plain, OnAccent };
     Engine(const QString &name, Look look) : name_(name), look_(look) {}
     void paint(QPainter *p, const QRect &rect, QIcon::Mode mode, QIcon::State) override {
         const int side = std::min(rect.width(), rect.height());
         const QRectF box(rect.x() + (rect.width() - side) / 2.0, rect.y() + (rect.height() - side) / 2.0, side, side);
         if (mode == QIcon::Disabled) glyphs::paint(*p, box, name_, false);
-        else if (look_ == Tile) paintTile(*p, box, name_);
         else if (look_ == OnAccent) glyphs::paint(*p, box, name_, theme::contrastingTextColor(QColor(QLatin1String(theme::ACCENT))));
         else glyphs::paint(*p, box, name_);
     }
@@ -421,59 +401,6 @@ inline void button(QAbstractButton *b, const char *glyph) {
     show();
     b->setIconSize({19, 14});  // the picture stands in the middle: some air before the text
     QObject::connect(b, &QObject::objectNameChanged, b, show);
-}
-
-/// The picture of a report's level (diag::Level, in its order).
-inline QString level(int level) {
-    static constexpr const char *names[] = {"ok", "note", "off", "notice", "missing"};
-    return QString::fromLatin1(level >= 0 && level < 5 ? names[level] : "off");
-}
-
-/// The picture of a kernel event's component ("kind" in health.log).
-inline QString eventKind(const QString &kind) {
-    static const QHash<QString, const char *> KINDS = {
-        {QStringLiteral("xid"), "card"}, {QStringLiteral("gsp"), "chip"}, {QStringLiteral("amdgpu"), "card"}, {QStringLiteral("igpu"), "display"},
-        {QStringLiteral("d3cold"), "power"}, {QStringLiteral("mce"), "cores"}, {QStringLiteral("lockup"), "clock"}, {QStringLiteral("aer"), "link"},
-        {QStringLiteral("nvme"), "disk"}, {QStringLiteral("fs"), "folder"}, {QStringLiteral("f2fs"), "folder"}, {QStringLiteral("wifi"), "wifi"},
-        {QStringLiteral("bluetooth"), "wifi"}, {QStringLiteral("thermal"), "temp"}, {QStringLiteral("oom"), "memory"}, {QStringLiteral("oops"), "bug"}};
-    return QString::fromLatin1(KINDS.value(kind.toLower(), "notice"));
-}
-
-/// A picture before the text of a list's cell.
-inline void cell(QTreeWidgetItem *item, int column, const QString &name) {
-    if (!name.isEmpty()) item->setIcon(column, icon(name));
-}
-
-/// The tile on its own: in front of a page's, a tool's or a card's name.
-class Tile final : public QWidget {
-public:
-    explicit Tile(const QString &name, int size = 28) : name_(name) {
-        setFixedSize(size, size);
-        setAttribute(Qt::WA_TransparentForMouseEvents);
-    }
-    void setName(const QString &name) { name_ = name; update(); }
-protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter p(this);
-        paintTile(p, rect(), name_);
-    }
-private:
-    QString name_;
-};
-
-/// One picture per tab, in tab order; an empty name leaves a tab as it is.
-inline void tabs(QTabWidget *w, std::initializer_list<const char *> names) {
-    int i = 0;
-    for (const char *name : names) {
-        if (*name && i < w->count()) w->setTabIcon(i, icon(QString::fromLatin1(name)));
-        ++i;
-    }
-}
-
-/// One picture per entry of a drop-down, in its order.
-inline void items(QComboBox *box, std::initializer_list<const char *> names) {
-    int i = 0;
-    for (const char *name : names) if (i < box->count()) box->setItemIcon(i++, icon(QString::fromLatin1(name)));
 }
 
 /// A caption with its glyph in front.

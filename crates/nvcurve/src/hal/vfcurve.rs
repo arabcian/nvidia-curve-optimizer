@@ -481,22 +481,6 @@ pub fn write_offsets(gpu: Gpu, deltas: &PointDeltas, dry_run: bool, full_mask: b
     }
 }
 
-fn write_domain(gpu: Gpu, filter: Option<Domain>, delta: i64, dry_run: bool, empty_msg: Option<&str>)
-    -> (i32, String)
-{
-    let (curve, raw) = match read_curve_with_raw_ct(gpu, "") {
-        Ok(v) => v,
-        Err(e) => return (-999, format!("Failed to read curve: {e}")),
-    };
-    let deltas: PointDeltas = curve.points.iter()
-        .filter(|p| filter.map_or(true, |d| p.domain == d))
-        .map(|p| (p.index as i64, delta)).collect();
-    if deltas.is_empty() {
-        if let Some(m) = empty_msg { return (-999, m.into()); }
-    }
-    write_offsets(gpu, &deltas, dry_run, false, Some(raw.bytes()))
-}
-
 /// Position (among the GPU-core points) from which a global core offset applies — LACT's curve
 /// shift works on the points from 30 % of the curve up (127 → 38): idle/low-voltage points stay stock.
 pub fn core_offset_start(gpu_points: usize) -> usize { gpu_points * 30 / 100 }
@@ -527,31 +511,13 @@ pub fn flatten_deltas(curve: &CurveState, from: i64, mhz: i64) -> Result<PointDe
     Ok(out)
 }
 
-/// Global core offset (see `global_offset_deltas`).
-pub fn write_global_offset(gpu: Gpu, delta_khz: i64, dry_run: bool) -> (i32, String) {
+pub fn reset_offsets(gpu: Gpu, dry_run: bool) -> (i32, String) {
     let (curve, raw) = match read_curve_with_raw_ct(gpu, "") {
         Ok(v) => v,
         Err(e) => return (-999, format!("Failed to read curve: {e}")),
     };
-    write_offsets(gpu, &global_offset_deltas(&curve, delta_khz), dry_run, false, Some(raw.bytes()))
-}
-
-/// Uniform offset on every memory-domain point (discovered, never assumed).
-pub fn write_memory_offset(gpu: Gpu, delta_khz: i64, dry_run: bool) -> (i32, String) {
-    write_domain(gpu, Some(Domain::Memory), delta_khz, dry_run, Some("No memory-domain points found in curve"))
-}
-
-pub fn reset_memory_offsets(gpu: Gpu, dry_run: bool) -> (i32, String) {
-    write_domain(gpu, Some(Domain::Memory), 0, dry_run, Some("No memory-domain points found in curve"))
-}
-
-pub fn reset_offsets(gpu: Gpu, dry_run: bool) -> (i32, String) {
-    write_domain(gpu, Some(Domain::Gpu), 0, dry_run, None)
-}
-
-/// Zero every populated point on whatever GPU is present (no hardcoded range).
-pub fn reset_all_offsets(gpu: Gpu, dry_run: bool) -> (i32, String) {
-    write_domain(gpu, None, 0, dry_run, Some("No populated points found in curve"))
+    let deltas: PointDeltas = curve.points.iter().filter(|p| p.domain == Domain::Gpu).map(|p| (p.index as i64, 0)).collect();
+    write_offsets(gpu, &deltas, dry_run, false, Some(raw.bytes()))
 }
 
 #[cfg(test)]

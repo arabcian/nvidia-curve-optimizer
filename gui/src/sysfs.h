@@ -37,13 +37,4 @@ inline std::optional<QString> readText(const QString &path) {
     return QString::fromUtf8(*raw).trimmed();
 }
 
-/// The "model name" of the first processor block of /proc/cpuinfo.
-inline std::optional<QString> cpuModel() {
-    const auto raw = readRaw(QStringLiteral("/proc/cpuinfo"));
-    if (!raw) return std::nullopt;
-    for (const QByteArray &line : raw->split('\n'))
-        if (line.startsWith("model name")) return QString::fromUtf8(line.mid(line.indexOf(':') + 1)).trimmed();
-    return std::nullopt;
-}
-
 } // namespace sysfs

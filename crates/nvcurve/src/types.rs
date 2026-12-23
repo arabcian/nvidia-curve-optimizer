@@ -26,16 +26,12 @@ pub struct VfPoint {
 }
 
 impl VfPoint {
-    /// The frequency the point runs at. `freq_khz` already includes the delta
-    /// (adding it again double-counted the offset).
-    pub fn effective_freq_khz(&self) -> i64 { self.freq_khz as i64 }
     /// Offset-free frequency: the V3 base tuple when the driver has one,
     /// otherwise the reported frequency minus the stored delta.
     pub fn base_freq_khz(&self) -> i64 {
         self.base_khz.map_or(self.freq_khz as i64 - self.delta_khz as i64, i64::from)
     }
     pub fn freq_mhz(&self) -> f64 { self.freq_khz as f64 / 1000.0 }
-    pub fn effective_freq_mhz(&self) -> f64 { self.effective_freq_khz() as f64 / 1000.0 }
     pub fn volt_mv(&self) -> f64 { self.volt_uv as f64 / 1000.0 }
     pub fn delta_mhz(&self) -> f64 { self.delta_khz as f64 / 1000.0 }
 }

@@ -1,13 +1,11 @@
 #pragma once
 
 #include "glyphs.h"
-#include "livetiles.h"
 #include "theme.h"
 
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QProgressBar>
 #include <QVBoxLayout>
 
 namespace telemetryui {
@@ -32,32 +30,5 @@ inline QLabel *addReading(QHBoxLayout *row, const QString &caption, const QStrin
     layout->addStretch(1);
     row->addWidget(card, 1);
     return reading;
-}
-
-// Beside a reading: its last two minutes.
-inline livetiles::Sparkline *addTrace(QLabel *reading) {
-    auto *column = static_cast<QBoxLayout *>(reading->parentWidget()->layout());
-    auto *line = new QHBoxLayout;
-    line->setSpacing(theme::GAP_M);
-    auto *trace = new livetiles::Sparkline;
-    trace->setHistory(120);
-    column->insertLayout(column->indexOf(reading), line, 1);
-    column->removeWidget(reading);
-    delete column->takeAt(column->count() - 1);  // the trace takes the spare height
-    line->addWidget(reading, 0, Qt::AlignTop);
-    line->addWidget(trace, 1);
-    return trace;
-}
-
-// Under a reading: how much of its limit is in use, 0–100.
-inline QProgressBar *addBar(QLabel *reading) {
-    auto *bar = new QProgressBar;
-    bar->setObjectName(QStringLiteral("meterBar"));
-    bar->setRange(0, 100);
-    bar->setValue(0);
-    bar->setTextVisible(false);
-    auto *column = static_cast<QBoxLayout *>(reading->parentWidget()->layout());
-    column->insertWidget(column->count() - 1, bar);
-    return bar;
 }
 }

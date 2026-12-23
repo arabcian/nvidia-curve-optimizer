@@ -2,33 +2,6 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="tr_TR">
     <context>
-        <name>BarChart</name>
-        <message>
-            <source>Bar chart</source>
-            <translation>Çubuk grafik</translation>
-        </message>
-        <message>
-            <source>Rows %1–%2 of %3</source>
-            <translation>Satır %1–%2 / %3</translation>
-        </message>
-        <message>
-            <source>Unavailable</source>
-            <translation>Kullanılamıyor</translation>
-        </message>
-        <message>
-            <source>Previous rows</source>
-            <translation>Önceki Satırlar</translation>
-        </message>
-        <message>
-            <source>Next rows</source>
-            <translation>Sonraki Satırlar</translation>
-        </message>
-        <message>
-            <source>Reset view</source>
-            <translation>Görünümü Sıfırla</translation>
-        </message>
-    </context>
-    <context>
         <name>ChartData</name>
         <message>
             <source>CSV (*.csv)</source>
@@ -45,73 +18,6 @@
         <message>
             <source>Export chart data</source>
             <translation>Grafik verilerini dışa aktar</translation>
-        </message>
-        <message>
-            <source>View visible data table</source>
-            <translation>Görünür Veri Tablosunu Aç</translation>
-        </message>
-        <message>
-            <source>Export all data</source>
-            <translation>Tüm verileri dışa aktar</translation>
-        </message>
-        <message>
-            <source>Export visible data</source>
-            <translation>Görünen verileri dışa aktar</translation>
-        </message>
-        <message>
-            <source>Label</source>
-            <translation>Etiket</translation>
-        </message>
-        <message>
-            <source>Display value</source>
-            <translation>Görüntülenen değer</translation>
-        </message>
-        <message>
-            <source>Numeric value</source>
-            <translation>Sayısal değer</translation>
-        </message>
-        <message>
-            <source>View data table</source>
-            <translation>Veri tablosunu göster</translation>
-        </message>
-    </context>
-    <context>
-        <name>DayBars</name>
-        <message>
-            <source>Kernel events per day</source>
-            <translation>Günlük çekirdek olayları</translation>
-        </message>
-        <message>
-            <source>Selected day: %1</source>
-            <translation>Seçili gün: %1</translation>
-        </message>
-        <message>
-            <source>no events</source>
-            <translation>olay yok</translation>
-        </message>
-        <message>
-            <source>Show all days</source>
-            <translation>Tüm günleri göster</translation>
-        </message>
-        <message>
-            <source>Earlier days</source>
-            <translation>Önceki günler</translation>
-        </message>
-        <message>
-            <source>Later days</source>
-            <translation>Sonraki günler</translation>
-        </message>
-        <message>
-            <source>Date</source>
-            <translation>Tarih</translation>
-        </message>
-        <message>
-            <source>Event kind</source>
-            <translation>Olay türü</translation>
-        </message>
-        <message>
-            <source>Count</source>
-            <translation>Sayı</translation>
         </message>
     </context>
     <context>
@@ -285,61 +191,6 @@
         <message>
             <source>%1 MiB</source>
             <translation>%1 MiB</translation>
-        </message>
-    </context>
-    <context>
-        <name>LineChart</name>
-        <message>
-            <source>Gap before sample</source>
-            <translation>Örnek öncesinde veri boşluğu</translation>
-        </message>
-        <message>
-            <source>Sample</source>
-            <translation>Örnek</translation>
-        </message>
-        <message>
-            <source>Continuity</source>
-            <translation>Süreklilik</translation>
-        </message>
-        <message>
-            <source>Line chart</source>
-            <translation>Çizgi grafik</translation>
-        </message>
-        <message>
-            <source>No recorded samples.</source>
-            <translation>Kayıtlı örnek yok.</translation>
-        </message>
-        <message>
-            <source>%1 points, %2 to %3; last value %4 %5</source>
-            <translation>%1 nokta, %2 ile %3 arası; son değer %4 %5</translation>
-        </message>
-        <message>
-            <source>Selected sample %1 of %2: %3, %4 %5</source>
-            <translation>Seçili örnek %1 / %2: %3, %4 %5</translation>
-        </message>
-        <message>
-            <source>Export plotted samples…</source>
-            <translation>Grafikteki örnekleri dışa aktar…</translation>
-        </message>
-        <message>
-            <source>Export visible samples…</source>
-            <translation>Görünür örnekleri dışa aktar…</translation>
-        </message>
-        <message>
-            <source>View visible samples as table…</source>
-            <translation>Görünen örnekleri tablo olarak aç…</translation>
-        </message>
-        <message>
-            <source>Reset zoom</source>
-            <translation>Yakınlaştırmayı sıfırla</translation>
-        </message>
-        <message>
-            <source>Zoom in (Ctrl+Wheel)</source>
-            <translation>Yakınlaştır (Ctrl+Tekerlek)</translation>
-        </message>
-        <message>
-            <source>Export plotted samples</source>
-            <translation>Grafikteki örnekleri dışa aktar</translation>
         </message>
     </context>
     <context>
@@ -1539,21 +1390,6 @@ P2/P5'te bırakabilir), çekirdek ve VRAM saat kilitleri, güç sınırı, Power
         <message>
             <source>Prefer consistent</source>
             <translation>Tutarlı performans</translation>
-        </message>
-    </context>
-    <context>
-        <name>QObject</name>
-        <message>
-            <source>limit %1 °C</source>
-            <translation>sınır %1 °C</translation>
-        </message>
-        <message>
-            <source>peak %1 °C</source>
-            <translation>en yüksek %1 °C</translation>
-        </message>
-        <message>
-            <source>Temperature over the last 10 minutes</source>
-            <translation>Son 10 dakikanın sıcaklığı</translation>
         </message>
     </context>
     <context>

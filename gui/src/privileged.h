@@ -28,7 +28,6 @@ struct Result {
 
 // Real process lifetime; a timed-out root process may still be running.
 QStringList activeOperations();
-QStringList operationHistory();
 bool resourceActive(const QString &helperName);
 
 using Callback = std::function<void(const Result &)>;

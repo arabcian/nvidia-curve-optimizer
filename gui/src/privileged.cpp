@@ -47,9 +47,6 @@ bool resourceActive(const QString &helperName) {
     for (const auto &item : registry.active()) if (item.second.resource == helperName.toStdString()) return true;
     return false;
 }
-QStringList operationHistory() {
-    QStringList out; for (const auto &e : registry.history()) out << describe(e); return out;
-}
 
 static constexpr int EXIT_DISMISSED = 126, EXIT_NOT_AUTHORIZED = 127;
 

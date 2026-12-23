@@ -63,7 +63,6 @@ QString helperPath(const QString &) { return QStringLiteral("/nonexistent-nvcurv
 QString pkexecPath() { return QStringLiteral("/nonexistent-nvcurve-gui-test/pkexec"); }
 QString Result::message() const { return error; }
 QStringList activeOperations() { return {}; }
-QStringList operationHistory() { return {}; }
 bool resourceActive(const QString &) { return false; }
 void run(const QString &, const QJsonObject &payload, QObject *, Callback cb, int) {
     helperCalls.append(payload);

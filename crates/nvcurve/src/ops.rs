@@ -5,6 +5,7 @@ use crate::config::{Config, PERSISTENT_CONFIG_FILE};
 use crate::hal::{gpu, limits, monitoring, sensors, vfcurve};
 use crate::nvml;
 use crate::profiles::apply::apply_profile;
+use crate::profiles::native::ProfileData;
 use crate::types::CurveState;
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -194,9 +195,10 @@ pub fn reset_gpu_curve_verified(gpu_index: usize) -> Result<String, String> {
 }
 
 /// What a profile changes besides the curve and the core cap, put back: the NVML memory offset (P0, what
-/// profiles set), the VRAM clock lock and the power limit (to NVML's default). Every step is attempted;
-/// returns (done, errors). PowerMizer and the other P-states are not a profile's doing and stay.
-pub fn reset_profile_extras(gpu_index: usize) -> (Vec<String>, Vec<String>) {
+/// profiles set), the VRAM clock lock (`mem_lock`) and the power limit (`power`, to NVML's default).
+/// Every step is attempted; returns (done, errors). PowerMizer and the other P-states are not a
+/// profile's doing and stay.
+pub fn reset_profile_extras(gpu_index: usize, mem_lock: bool, power: bool) -> (Vec<String>, Vec<String>) {
     let (mut done, mut errs) = (Vec::new(), Vec::new());
     let idx = match gpu::nvml_index(gpu_index) {
         Ok(i) => i,
@@ -213,13 +215,15 @@ pub fn reset_profile_extras(gpu_index: usize) -> (Vec<String>, Vec<String>) {
         },
         None => errs.push("memory offset could not be read; not reset".into()),
     }
-    match limits::reset_mem_locked_clocks(idx) {
-        Ok(()) => done.push("memory clock lock released".into()),
-        Err(e) if e.contains("Not Supported") || e.contains("not found") => {}
-        Err(e) => errs.push(format!("memory clock lock: {e}")),
+    if mem_lock {
+        match limits::reset_mem_locked_clocks(idx) {
+            Ok(()) => done.push("memory clock lock released".into()),
+            Err(e) if e.contains("Not Supported") || e.contains("not found") => {}
+            Err(e) => errs.push(format!("memory clock lock: {e}")),
+        }
     }
     let pl = limits::get_power_limit(idx);
-    if let (Some(cur), Some(def)) = (pl.power_limit_w, pl.default_power_limit_w) {
+    if let (true, Some(cur), Some(def)) = (power, pl.power_limit_w, pl.default_power_limit_w) {
         if cur != def {
             match limits::set_power_limit(def, idx) {
                 Ok(()) => done.push(format!("power limit {cur} W → {def} W (default)")),
@@ -230,11 +234,21 @@ pub fn reset_profile_extras(gpu_index: usize) -> (Vec<String>, Vec<String>) {
     (done, errs)
 }
 
+/// Which of the VRAM lock and the power limit a trial's profile set, as (mem_lock, power): only those
+/// go back at the trial's end. A profile without them leaves both as they were (profiles::apply), so
+/// resetting them would drop the user's own VRAM lock or the firmware's cTGP / Dynamic Boost limit.
+/// None = profile unknown (an older GUI, an unreadable file): both, as before.
+pub fn trial_extras(profile: Option<&ProfileData>) -> (bool, bool) {
+    profile.map_or((true, true), |p| (p.mem_locked_max_mhz.is_some(), p.power_limit_w.is_some()))
+}
+
 /// End of a trial apply ("reverts to stock in N s"): the curve and core cap (`reset_gpu_curve_verified`)
-/// AND what the profile set around them. The extras are attempted even if the curve reset failed.
-pub fn reset_trial_verified(gpu_index: usize) -> Result<String, String> {
+/// AND what the trial's `profile` set around them (see `trial_extras`). The extras are attempted even if
+/// the curve reset failed.
+pub fn reset_trial_verified(gpu_index: usize, profile: Option<&ProfileData>) -> Result<String, String> {
     let curve = reset_gpu_curve_verified(gpu_index);
-    let (done, mut errs) = reset_profile_extras(gpu_index);
+    let (mem_lock, power) = trial_extras(profile);
+    let (done, mut errs) = reset_profile_extras(gpu_index, mem_lock, power);
     let mut msg = match &curve { Ok(m) => m.clone(), Err(e) => { errs.insert(0, e.clone()); String::new() } };
     for d in done { msg.push_str("; "); msg.push_str(&d); }
     if errs.is_empty() { Ok(msg) } else { Err(errs.join("; ")) }
@@ -365,4 +379,19 @@ pub fn clear_default_references(name: &str) -> Result<bool, String> {
         persistent_save(PERSISTENT_CONFIG_FILE, &m).map_err(|e| format!("cannot write {PERSISTENT_CONFIG_FILE}: {e}"))?;
     }
     Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trial_end_resets_only_the_extras_the_profile_set() {
+        // GUI Apply: no power limit, no VRAM lock — the user's lock and the firmware's cTGP stay.
+        assert_eq!(trial_extras(Some(&ProfileData::default())), (false, false));
+        let both = ProfileData { mem_locked_max_mhz: Some(10_000), power_limit_w: Some(200), ..Default::default() };
+        assert_eq!(trial_extras(Some(&both)), (true, true));
+        // Profile unknown (older GUI, unreadable file): everything, as before.
+        assert_eq!(trial_extras(None), (true, true));
+    }
 }

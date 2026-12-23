@@ -27,8 +27,10 @@ palette is applied after a restart (the app offers to restart itself).
 
 ### Trial apply
 
-Tick it to make every successful apply a trial: the GPU is put back to stock
-after 30 seconds unless you press **Keep**. **Revert now** reverts at once.
+Tick it to make every successful apply a trial: the curve, core cap and VRAM
+offset are put back to stock after 30 seconds unless you press **Keep**, and so
+are a VRAM lock or power limit the applied profile set (one it did not set is
+left as it was). **Revert now** reverts at once.
 Use it for testing a new curve — if the screen glitches or a game hangs, just
 wait. The tick is remembered between runs. (A hard freeze or a reboot already
 resets the curve by itself: the driver forgets it.)

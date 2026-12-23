@@ -1498,7 +1498,7 @@ void NvidiaTab::applyOffsets() {
               tr("Helper reported Apply completed; checking fresh readback."), "Apply failed", [this, t0, requested, baseBefore, flatFrom, idsBefore, voltsBefore, gpuBefore, deviceBefore](bool ok, const QJsonObject &) {
         curveReadbackValid_ = false;
         QJsonArray pts;
-        if (ok) { clearCurveHistory(); trial_->offer([this] { revertTrial(); }); }
+        if (ok) { clearCurveHistory(); trialProfile_ = SCRATCH; trial_->offer([this] { revertTrial(); }); }
         QJsonObject result;
         if (!ok || !loadCurveFile("nvcurve_apply_result.json", t0, &pts, deviceBefore, &result)) return;
         takeGpuPoints(pts, true);
@@ -1537,7 +1537,9 @@ void NvidiaTab::resetCurveImpl(bool fromTrial) {
     trial_->cancel();
     resetBtn_->setText("Resetting…");
     const QString t0 = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    runHelper({{"op", "reset_gpu_curve"}, {"request_id", t0}, {"origin", fromTrial ? QStringLiteral("trial") : QStringLiteral("manual")}}, "Reset successful.", "Reset failed", [this, t0](bool ok, const QJsonObject &) {
+    QJsonObject req{{"op", "reset_gpu_curve"}, {"request_id", t0}, {"origin", fromTrial ? QStringLiteral("trial") : QStringLiteral("manual")}};
+    if (fromTrial) req.insert("profile", trialProfile_);
+    runHelper(req, "Reset successful.", "Reset failed", [this, t0](bool ok, const QJsonObject &) {
         resetBtn_->setText("Reset Curve");
         curveReadbackValid_ = false;
         if (!ok) return;
@@ -1721,6 +1723,7 @@ void NvidiaTab::applyNamedProfile(const QString &name) {
               [this, t0, name](bool ok, const QJsonObject &) {
         curveReadbackValid_ = false;
         if (!ok) return;
+        trialProfile_ = name;
         trial_->offer([this] { revertTrial(); });
         selectProfile(name);        // tray quick-apply: the box still showed the previous pick
         QJsonArray pts;
